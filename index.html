@@ -1,0 +1,2208 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>赛博坦克大战 · Cyber Tank Battle</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+/* ============ 页面样式 ============ */
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: radial-gradient(ellipse at center, #16233a 0%, #0a1120 100%);
+    font-family: 'Rajdhani', 'Orbitron', 'Microsoft YaHei', 'PingFang SC', sans-serif;
+    user-select: none; -webkit-user-select: none;
+}
+#game-wrap {
+    position: absolute; top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    padding: 8px;
+    background: rgba(0, 229, 255, 0.08);
+    border: 1px solid rgba(0, 229, 255, 0.35);
+    border-radius: 8px;
+    box-shadow: 0 0 32px rgba(0,229,255,0.22), inset 0 0 20px rgba(0,229,255,0.06);
+}
+canvas#gameCanvas {
+    display: block; width: 960px; height: auto;
+    max-width: 100vw; max-height: 100vh;
+    background: #05080D;
+}
+</style>
+</head>
+<body>
+<div id="game-wrap">
+    <canvas id="gameCanvas" width="960" height="640"></canvas>
+</div>
+<script>
+'use strict';
+/* ============================================================
+   赛博坦克大战 · 单文件版
+   全局命名空间 Game.*，模块按依赖顺序组织，禁止 ES Module
+   ============================================================ */
+var Game = window.Game = window.Game || {};
+
+/* ========================= Config 配置中心 ========================= */
+Game.Config = {
+    canvas: { width: 960, height: 640 },
+    colors: {
+        background: '#05080D', grid: 'rgba(0,229,255,0.05)',
+        player: '#00E5FF', playerBullet: '#7DF9FF',
+        enemy: '#FF3B5C', enemyBullet: '#FF5E7E',
+        brickHigh: '#3D5C86', brickLow: '#7A2030', steel: '#6C7A92',
+        item: '#FFD700', bossShield: 'rgba(201,0,255,0.25)',
+        ui: '#00E5FF', text: '#C8F7FF', gold: '#FFD700'
+    },
+    player: {
+        radius: 16, maxHp: 5, speed: 220, invincibleTime: 0.5,
+        bodyAngleTurn: 8, turretTurn: 12,
+        skills: {
+            pulse: { cd: 8, damage: 3, radius: 180, knockback: 320 },
+            emp:   { cd: 20, freezeTime: 3, bossFreezeTime: 1 }
+        }
+    },
+    weapons: {
+        rapid:   { name: '速射炮', key: '1', cd: 0.16, damage: 1,   speed: 520, ammo: -1, maxAmmo: -1, pierce: 0, pellets: 1, spread: 0,   color: '#7DF9FF' },
+        shotgun: { name: '霰弹炮', key: '2', cd: 0.50, damage: 1.7, speed: 420, ammo: 24, maxAmmo: 24, pierce: 0, pellets: 6, spread: 0.5, color: '#FFB65C' },
+        sniper:  { name: '狙击炮', key: '3', cd: 0.90, damage: 6,   speed: 720, ammo: 10, maxAmmo: 10, pierce: 2, pellets: 1, spread: 0,   color: '#C77BFF' }
+    },
+    // 护甲克制倍率：armorMult[weaponId][armorType]
+    armorMult: {
+        rapid:   { none: 1.0, light: 1.0,  heavy: 0.5 },
+        shotgun: { none: 1.0, light: 1.25, heavy: 1.0 },
+        sniper:  { none: 1.0, light: 1.0,  heavy: 1.5 }
+    },
+    enemy: {
+        scout:   { hp: 2, speed: 150, radius: 13, armorType: 'none',  fireCd: 1.6, bulletSpeed: 220, score: 10, gold: 2 },
+        assault: { hp: 4, speed: 95,  radius: 16, armorType: 'light', fireCd: 2.2, bulletSpeed: 280, score: 20, gold: 4, burstCount: 3 },
+        heavy:   { hp: 9, speed: 45,  radius: 20, armorType: 'heavy', fireCd: 2.6, bulletSpeed: 220, score: 35, gold: 8, scatterCount: 5, scatterAngle: 0.5 },
+        suicide: { hp: 1, speed: 200, radius: 12, armorType: 'none',  fireCd: 0,   bulletSpeed: 0,   score: 15, gold: 3, blastRadius: 70 }
+    },
+    boss: {
+        sentinel:   { name: '机械哨兵', color: '#C900FF', hp: 120, speed: 55, radius: 34, score: 800,  gold: 60,
+                      patterns: [ {fan:[7,1.1,180,0.5]}, {ring:[16,150,0.35], summon:[2,4]}, {spiral:[3,200,0.12], straight:[300,0.5]} ] },
+        cannon:     { name: '巨炮核心', color: '#FF3B5C', hp: 160, speed: 40, radius: 38, score: 1000, gold: 80,
+                      patterns: [ {snipe:[2.2,420,1.2,2]}, {triple:[3,0.4,240,0.5], homing:[200,1.2]}, {cross:[8,200,0.4]} ] },
+        ghost:      { name: '幽灵战车', color: '#B24BFF', hp: 140, speed: 120, radius: 30, score: 1200, gold: 100,
+                      patterns: [ {charge:[300,2.5,220]}, {dash:[420,2,6,[9,1.6,200,0.6]]}, {split:[3,8,[7,1.3,240,0.5]]} ] },
+        mothership: { name: '终焉母舰', color: '#FF3B5C', hp: 300, speed: 30, radius: 48, score: 3000, gold: 200,
+                      patterns: [ {grid:[9,6,150,0.8]}, {ringHoming:[[20,150,0.3],[240,1]]}, {rage:[10,0.15,[3,5]]} ] }
+    },
+    bullet: { playerMax: 160, enemyMax: 512, life: 3, playerRadius: 5, enemyRadius: 6 },
+    map: { cols: 30, rows: 20, cell: 32, brickHp: 3 },
+    tactics: { flankGap: 5, focusGap: 6, retreatThreshold: 0.3 },
+    economy: {
+        goldByEnemy: { scout: 2, assault: 4, heavy: 8, suicide: 3 },
+        supplyDropRate: 0.06,
+        upgrades: {
+            hp:      { name: '生命上限', max: 5, baseCost: 30,  costGrowth: 1.6 },
+            damage:  { name: '全武器伤害', max: 5, baseCost: 40, costGrowth: 1.6 },
+            speed:   { name: '移动速度', max: 5, baseCost: 30,  costGrowth: 1.6 },
+            rapid:   { name: '速射炮强化', max: 5, baseCost: 35, costGrowth: 1.6 },
+            shotgun: { name: '霰弹炮强化', max: 5, baseCost: 35, costGrowth: 1.6 },
+            sniper:  { name: '狙击炮强化', max: 5, baseCost: 35, costGrowth: 1.6 }
+        },
+        consumables: {
+            shield: { name: '开局护盾', cost: 40 },
+            ammo:   { name: '开局满弹药', cost: 25 },
+            bomb:   { name: '开局炸弹', cost: 30 }
+        }
+    },
+    card: {
+        chooseCount: 3,
+        pool: [
+            { id: 'rapid',    name: '射速强化', desc: '射速 +15%', max: 5 },
+            { id: 'speed',    name: '移速强化', desc: '移速 +10%', max: 5 },
+            { id: 'split',    name: '子弹分裂', desc: '命中后分裂 2 枚小弹', max: 3 },
+            { id: 'pierce',   name: '穿透强化', desc: '穿透 +1', max: 3 },
+            { id: 'lifesteal',name: '吸血',     desc: '伤害 5% 转回血', max: 3 },
+            { id: 'dmg',      name: '伤害强化', desc: '全武器伤害 +15%', max: 5 },
+            { id: 'ammo',     name: '弹药扩容', desc: '弹药上限 +20%', max: 3 }
+        ]
+    },
+    difficulties: {
+        normal: { label: '普通', hp: 0.8, dmg: 1.0, count: 0.8, gold: 1.0, tactic: 0.25 },
+        hard:   { label: '困难', hp: 1.3, dmg: 1.3, count: 1.3, gold: 1.5, tactic: 0.6 },
+        expert: { label: '专家', hp: 1.6, dmg: 1.6, count: 1.6, gold: 2.0, tactic: 0.9 }
+    },
+    levels: [
+        { name: '边境哨站', enemies: ['scout'],                       boss: null,       waves: 3 },
+        { name: '钢铁要塞', enemies: ['scout','suicide'],             boss: null,       waves: 4 },
+        { name: '装甲墓地', enemies: ['scout','assault'],             boss: null,       waves: 4 },
+        { name: '重装防线', enemies: ['assault','heavy'],             boss: null,       waves: 5 },
+        { name: '哨兵核心', enemies: ['scout','assault','suicide'],   boss: 'sentinel', waves: 4 },
+        { name: '巨炮枢纽', enemies: ['scout','assault','heavy'],     boss: 'cannon',   waves: 4 },
+        { name: '幽灵废土', enemies: ['assault','heavy','suicide'],   boss: 'ghost',    waves: 5 },
+        { name: '终焉母舰', enemies: ['scout','assault','heavy','suicide'], boss: 'mothership', waves: 5 }
+    ],
+    endless: { bossEvery: 5, baseCount: 6, countGrowth: 1.5, hpGrowth: 0.12, speedGrowth: 0.02 },
+    achievements: [
+        { id: 'A1',  name: '首次击杀',   desc: '累计击杀 1 个敌人',        type: 'kills', target: 1 },
+        { id: 'A2',  name: '百人斩',     desc: '累计击杀 100 个敌人',      type: 'kills', target: 100 },
+        { id: 'A3',  name: '千人斩',     desc: '累计击杀 1000 个敌人',     type: 'kills', target: 1000 },
+        { id: 'A4',  name: '无伤过关',   desc: '任一关卡满血通关',         type: 'noHitClear', target: 1 },
+        { id: 'A5',  name: 'BOSS 猎手',  desc: '击败任意 1 个 Boss',       type: 'bossKill', target: 1 },
+        { id: 'A6',  name: '猎魔人',     desc: '击败全部 4 种 Boss',       type: 'bossAll', target: 4 },
+        { id: 'A7',  name: '军火大师',   desc: '3 种武器均升满级',         type: 'weaponMax', target: 3 },
+        { id: 'A8',  name: '金币大亨',   desc: '累计获得 1000 金币',       type: 'goldEarned', target: 1000 },
+        { id: 'A9',  name: '战役老兵',   desc: '通关全部 8 个战役关卡',    type: 'levelClear', target: 8 },
+        { id: 'A10', name: '无尽挑战者', desc: '无尽模式到达第 10 波',     type: 'endlessWave', target: 10 }
+    ],
+    audio: { master: 0.6, musicVolume: 0.25 }
+};
+
+/* ========================= Save 持久化 ========================= */
+Game.Save = {
+    data: null,
+    defaults: function () {
+        return {
+            progress: 1, gold: 0,
+            upgrades: { hp: 0, damage: 0, speed: 0, rapid: 0, shotgun: 0, sniper: 0 },
+            best: {},
+            achievements: {},
+            stats: { kills: 0, goldEarned: 0, bossKills: {}, noHitClears: 0, maxEndlessWave: 0 },
+            leaderboard: [],
+            settings: { volume: 0.6, music: true, sensitivity: 1, shake: true, crosshair: true }
+        };
+    },
+    load: function () {
+        try {
+            var raw = localStorage.getItem('ctb_v2');
+            this.data = raw ? Object.assign(this.defaults(), JSON.parse(raw)) : this.defaults();
+        } catch (e) { this.data = this.defaults(); }
+        return this.data;
+    },
+    save: function () {
+        try { localStorage.setItem('ctb_v2', JSON.stringify(this.data)); } catch (e) {}
+    },
+    get: function (k) { return this.data[k]; },
+    getData: function () { return this.data; }
+};
+
+/* ========================= Utils 工具 ========================= */
+Game.U = {
+    clamp: function (v, min, max) { return v < min ? min : (v > max ? max : v); },
+    lerp: function (a, b, t) { return a + (b - a) * t; },
+    dist2: function (ax, ay, bx, by) { var dx = bx - ax, dy = by - ay; return dx * dx + dy * dy; },
+    circleCollide: function (ax, ay, ar, bx, by, br) { var r = ar + br; return Game.U.dist2(ax, ay, bx, by) < r * r; },
+    rectCircle: function (rx, ry, rw, rh, cx, cy, cr) {
+        var nx = Game.U.clamp(cx, rx, rx + rw), ny = Game.U.clamp(cy, ry, ry + rh);
+        return Game.U.dist2(nx, ny, cx, cy) < cr * cr;
+    },
+    rand: function (min, max) { return min + Math.random() * (max - min); },
+    randInt: function (min, max) { return Math.floor(Game.U.rand(min, max + 1)); },
+    chance: function (p) { return Math.random() < p; },
+    choice: function (arr) { return arr[Math.floor(Math.random() * arr.length)]; },
+    angleTo: function (ax, ay, bx, by) { return Math.atan2(by - ay, bx - ax); },
+    normalizeAngle: function (a) { while (a > Math.PI) a -= Math.PI * 2; while (a <= -Math.PI) a += Math.PI * 2; return a; },
+    turnToward: function (cur, target, maxDelta) {
+        var diff = Game.U.normalizeAngle(target - cur);
+        if (Math.abs(diff) <= maxDelta) return target;
+        return cur + (diff > 0 ? 1 : -1) * maxDelta;
+    },
+    rr: function (ctx, x, y, w, h, r) { // 圆角矩形
+        r = Math.min(r, w / 2, h / 2);
+        ctx.beginPath();
+        ctx.moveTo(x + r, y);
+        ctx.arcTo(x + w, y, x + w, y + h, r);
+        ctx.arcTo(x + w, y + h, x, y + h, r);
+        ctx.arcTo(x, y + h, x, y, r);
+        ctx.arcTo(x, y, x + w, y, r);
+        ctx.closePath();
+    }
+};
+
+/* ========================= Input 输入 ========================= */
+Game.Input = {
+    keys: {}, just: {},
+    mouse: { x: 0, y: 0, down: false, justDown: false },
+    init: function () {
+        var self = this;
+        window.addEventListener('keydown', function (e) {
+            if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].indexOf(e.key) >= 0) e.preventDefault();
+            if (!self.keys[e.key]) self.just[e.key] = true;
+            self.keys[e.key] = true;
+        });
+        window.addEventListener('keyup', function (e) { self.keys[e.key] = false; });
+        window.addEventListener('mousemove', function (e) {
+            var c = Game.canvas, rect = c.getBoundingClientRect();
+            var sx = (Game.Config.canvas.width / rect.width) / (Game.Save.get('settings').sensitivity || 1);
+            var sy = (Game.Config.canvas.height / rect.height) / (Game.Save.get('settings').sensitivity || 1);
+            self.mouse.x = (e.clientX - rect.left) * sx;
+            self.mouse.y = (e.clientY - rect.top) * sy;
+        });
+        window.addEventListener('mousedown', function (e) { if (e.button === 0) { self.mouse.down = true; self.mouse.justDown = true; } });
+        window.addEventListener('mouseup', function (e) { if (e.button === 0) self.mouse.down = false; });
+        window.addEventListener('blur', function () { self.keys = {}; self.mouse.down = false; });
+    },
+    endFrame: function () { this.just = {}; this.mouse.justDown = false; },
+    isDown: function (code) { return !!this.keys[code]; },
+    justPressed: function (code) { return !!this.just[code]; },
+    anyPressed: function () { for (var k in this.just) if (this.just[k]) return true; return this.mouse.justDown; },
+    getMove: function () {
+        var x = 0, y = 0;
+        if (this.isDown('w') || this.isDown('W') || this.isDown('ArrowUp')) y -= 1;
+        if (this.isDown('s') || this.isDown('S') || this.isDown('ArrowDown')) y += 1;
+        if (this.isDown('a') || this.isDown('A') || this.isDown('ArrowLeft')) x -= 1;
+        if (this.isDown('d') || this.isDown('D') || this.isDown('ArrowRight')) x += 1;
+        if (x !== 0 && y !== 0) { var inv = 0.70710678118; x *= inv; y *= inv; }
+        return { x: x, y: y };
+    }
+};
+
+/* ========================= Audio 音效 ========================= */
+Game.Audio = {
+    ctx: null, muted: false,
+    init: function () { this.muted = false; },
+    ensure: function () {
+        if (!this.ctx) { var AC = window.AudioContext || window.webkitAudioContext; if (!AC) return null; this.ctx = new AC(); }
+        if (this.ctx.state === 'suspended') this.ctx.resume();
+        return this.ctx;
+    },
+    _tone: function (freq, dur, type, vol, slideTo) {
+        if (this.muted) return; var ctx = this.ensure(); if (!ctx) return;
+        var t = ctx.currentTime, osc = ctx.createOscillator(), g = ctx.createGain();
+        osc.type = type || 'square'; osc.frequency.setValueAtTime(freq, t);
+        if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+        g.gain.setValueAtTime((vol || 0.3) * Game.Config.audio.master, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+        osc.connect(g); g.connect(ctx.destination); osc.start(t); osc.stop(t + dur);
+    },
+    _noise: function (dur, vol, filterFreq) {
+        if (this.muted) return; var ctx = this.ensure(); if (!ctx) return;
+        var t = ctx.currentTime, len = Math.max(1, Math.floor(ctx.sampleRate * dur));
+        var buf = ctx.createBuffer(1, len, ctx.sampleRate), d = buf.getChannelData(0);
+        for (var i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+        var src = ctx.createBufferSource(); src.buffer = buf;
+        var f = ctx.createBiquadFilter(); f.type = 'lowpass';
+        f.frequency.setValueAtTime(filterFreq || 1000, t); f.frequency.exponentialRampToValueAtTime(80, t + dur);
+        var g = ctx.createGain(); g.gain.setValueAtTime((vol || 0.5) * Game.Config.audio.master, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+        src.connect(f); f.connect(g); g.connect(ctx.destination); src.start(t); src.stop(t + dur);
+    },
+    // 高频带通短噪声：营造清脆的"咔嗒/金属"质感（星铁卡片点击风格）
+    _bpNoise: function (dur, vol, freq) {
+        if (this.muted) return; var ctx = this.ensure(); if (!ctx) return;
+        var t = ctx.currentTime, len = Math.max(1, Math.floor(ctx.sampleRate * dur));
+        var buf = ctx.createBuffer(1, len, ctx.sampleRate), d = buf.getChannelData(0);
+        for (var i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+        var src = ctx.createBufferSource(); src.buffer = buf;
+        var f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = freq || 3000; f.Q.value = 1.6;
+        var g = ctx.createGain(); g.gain.setValueAtTime((vol || 0.15) * Game.Config.audio.master, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+        src.connect(f); f.connect(g); g.connect(ctx.destination); src.start(t); src.stop(t + dur);
+    },
+    shoot: function () { this._tone(880, 0.07, 'square', 0.1, 220); },
+    hit: function () { this._noise(0.10, 0.35, 1400); this._tone(160, 0.12, 'square', 0.22, 60); },
+    hitEnemy: function () { this._tone(1400, 0.05, 'square', 0.12, 800); this._noise(0.04, 0.14, 4200); },
+    explode: function () { this._noise(0.4, 0.45, 800); this._tone(90, 0.4, 'sine', 0.25, 30); },
+    pickup: function () { this._tone(660, 0.08, 'square', 0.12); this._tone(990, 0.12, 'square', 0.1); },
+    coin: function () { this._tone(1200, 0.08, 'sine', 0.12); this._tone(1600, 0.1, 'sine', 0.1); },
+    levelup: function () { this._tone(523,0.1,'triangle',0.18); this._tone(659,0.1,'triangle',0.18); this._tone(784,0.1,'triangle',0.18); this._tone(1046,0.2,'triangle',0.18); },
+    skill: function () { this._tone(1200, 0.4, 'sawtooth', 0.2, 150); },
+    emp: function () { this._tone(300, 0.6, 'sine', 0.25, 50); this._tone(1500, 0.6, 'sine', 0.12, 200); },
+    switch: function () { this._tone(500, 0.05, 'square', 0.1, 800); },
+    noAmmo: function () { this._tone(200, 0.15, 'square', 0.15, 150); },
+    // 星铁卡片点击风格：清脆上扬"叮"声 + 高频泛音 + 极短金属咔嗒
+    uiClick: function () {
+        this._tone(1250, 0.045, 'sine', 0.22, 1900);       // 主"叮"声（干净的正弦上扬）
+        this._tone(2600, 0.025, 'triangle', 0.10);          // 高频闪烁泛音
+        this._bpNoise(0.03, 0.10, 3200);                    // 金属咔嗒质感
+    },
+    combo: function () { this._tone(700, 0.15, 'sawtooth', 0.15, 900); },
+    achievement: function () { this._tone(660,0.12,'square',0.15); this._tone(880,0.12,'square',0.15); this._tone(1320,0.25,'square',0.18); },
+    bossAlarm: function () { this._tone(180, 0.25, 'sawtooth', 0.25, 180); this._tone(135, 0.25, 'sawtooth', 0.25, 135); },
+    gameover: function () { this._tone(400,0.5,'sawtooth',0.2,200); this._tone(200,0.8,'sawtooth',0.2,60); }
+};
+
+/* ========================= Particle 粒子 ========================= */
+Game.Particle = {
+    pool: [], active: [],
+    _get: function () { return this.pool.pop() || { x:0,y:0,vx:0,vy:0,life:0,maxLife:1,size:2,color:'#fff',type:'spark',text:'',grow:0,alpha:1,ground:false }; },
+    spawn: function (cfg) {
+        var p = this._get();
+        p.x = cfg.x; p.y = cfg.y; p.vx = cfg.vx || 0; p.vy = cfg.vy || 0;
+        p.life = p.maxLife = cfg.life || 0.5; p.size = cfg.size || 2;
+        p.color = cfg.color || '#fff'; p.type = cfg.type || 'spark';
+        p.text = cfg.text || ''; p.grow = cfg.grow || 0;
+        p.alpha = cfg.alpha != null ? cfg.alpha : 1; p.ground = !!cfg.ground;
+        this.active.push(p);
+    },
+    // 坦克行进拖尾：极细的浅灰烟尘（寿命≤0.2s，透明度10%~18%，绘制在地面层）
+    tread: function (x, y, angle, sp) {
+        var a = angle + Math.PI, bx = x + Math.cos(a) * 15, by = y + Math.sin(a) * 15 + Game.U.rand(-5, 5);
+        this.spawn({ x: bx, y: by, vx: -Math.cos(angle) * sp * 0.12 + Game.U.rand(-10, 10), vy: -Math.sin(angle) * sp * 0.12 + Game.U.rand(-10, 10),
+            life: Game.U.rand(0.12, 0.2), size: Game.U.rand(1.5, 3), color: 'rgba(160,170,185,0.55)', type: 'smoke', alpha: Game.U.rand(0.10, 0.18), ground: true });
+    },
+    // 枪口发光提示：仅保留一点短促的发光（寿命0.12s，无粗大尾迹）
+    muzzle: function (x, y, angle, color) {
+        this.spawn({ x: x, y: y, vx: Math.cos(angle) * 50, vy: Math.sin(angle) * 50, life: 0.12, size: 4, color: color || '#7DF9FF', type: 'flash', alpha: 0.35, ground: false });
+    },
+    burst: function (x, y, color, count, speed) {
+        for (var i = 0; i < count; i++) {
+            var a = Math.random() * Math.PI * 2, s = Game.U.rand(speed * 0.3, speed);
+            this.spawn({ x: x, y: y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: Game.U.rand(0.2, 0.6), size: Game.U.rand(2, 4), color: color || '#fff', type: 'spark' });
+        }
+    },
+    explode: function (x, y, color, scale) {
+        scale = scale || 1;
+        this.burst(x, y, color || '#FF9500', Math.floor(18 * scale), 260 * scale);
+        for (var i = 0; i < 8 * scale; i++) {
+            var a = Math.random() * Math.PI * 2, s = Game.U.rand(10, 60);
+            this.spawn({ x: x + Game.U.rand(-6, 6), y: y + Game.U.rand(-6, 6), vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: Game.U.rand(0.4, 0.9), size: Game.U.rand(6, 14), color: 'rgba(60,60,80,0.6)', type: 'smoke' });
+        }
+        this.spawn({ x: x, y: y, life: 0.4, size: 8 * scale, color: 'rgba(255,255,255,0.9)', type: 'shockwave', grow: 220 * scale });
+    },
+    floatText: function (x, y, text, color) { this.spawn({ x: x, y: y, vy: -50, life: 0.7, size: 13, color: color || '#fff', type: 'text', text: text }); },
+    pulseRing: function (x, y, color, maxR) { this.spawn({ x: x, y: y, life: 0.45, size: 10, color: color || '#00E5FF', type: 'shockwave', grow: maxR / 0.45 }); },
+    update: function (dt) {
+        var list = this.active, i = 0;
+        while (i < list.length) {
+            var p = list[i]; p.life -= dt;
+            if (p.life <= 0) { this.pool.push(p); list.splice(i, 1); continue; }
+            p.x += p.vx * dt; p.y += p.vy * dt;
+            if (p.grow) p.size += p.grow * dt;
+            if (p.type === 'spark' || p.type === 'smoke') { p.vx *= (1 - 2 * dt); p.vy *= (1 - 2 * dt); }
+            i++;
+        }
+    },
+    render: function (ctx, filter) {
+        for (var i = 0; i < this.active.length; i++) {
+            var p = this.active[i]; if (filter && !filter(p)) continue;
+            var t = p.life / p.maxLife; ctx.globalAlpha = Math.max(0, t) * (p.alpha || 1);
+            if (p.type === 'spark') { ctx.fillStyle = p.color; ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size); }
+            else if (p.type === 'smoke') { ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill(); }
+            else if (p.type === 'shockwave') { ctx.strokeStyle = p.color; ctx.lineWidth = 3 * t + 0.5; ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.stroke(); }
+            else if (p.type === 'flash') { ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill(); }
+            else if (p.type === 'text') { ctx.font = 'bold ' + p.size + 'px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = p.color; ctx.shadowColor = p.color; ctx.shadowBlur = 8; ctx.fillText(p.text, p.x, p.y); ctx.shadowBlur = 0; }
+        }
+        ctx.globalAlpha = 1;
+    },
+    clearAll: function () { var l = this.active.splice(0, this.active.length); for (var i = 0; i < l.length; i++) this.pool.push(l[i]); }
+};
+
+/* ========================= Bullet 子弹（含穿透/分裂） ========================= */
+Game.Bullet = {
+    playerBullets: [], enemyBullets: [], _pPool: [], _ePool: [],
+    _make: function () { return { x:0,y:0,vx:0,vy:0,radius:5,damage:1,friendly:true,life:0,color:'#fff',pierce:0,split:0,weaponId:'rapid' }; },
+    spawnPlayer: function (x, y, angle, speed, opts) {
+        if (this.playerBullets.length >= Game.Config.bullet.playerMax) return;
+        opts = opts || {};
+        var b = this._pPool.pop() || this._make();
+        b.x = x; b.y = y; b.vx = Math.cos(angle) * speed; b.vy = Math.sin(angle) * speed;
+        b.radius = opts.radius || Game.Config.bullet.playerRadius;
+        b.damage = opts.damage || 1; b.friendly = true; b.life = Game.Config.bullet.life;
+        b.color = opts.color || Game.Config.colors.playerBullet;
+        b.pierce = opts.pierce || 0; b.split = opts.split || 0;
+        b.weaponId = opts.weaponId || 'rapid';
+        this.playerBullets.push(b);
+    },
+    spawnEnemy: function (x, y, angle, speed, opts) {
+        if (this.enemyBullets.length >= Game.Config.bullet.enemyMax) return;
+        opts = opts || {};
+        var b = this._ePool.pop() || this._make();
+        b.x = x; b.y = y; b.vx = Math.cos(angle) * speed; b.vy = Math.sin(angle) * speed;
+        b.radius = opts.radius || Game.Config.bullet.enemyRadius;
+        b.damage = opts.damage || 1; b.friendly = false; b.life = Game.Config.bullet.life;
+        b.color = opts.color || Game.Config.colors.enemyBullet;
+        b.pierce = 0; b.split = 0;
+        b.homing = opts.homing || false; b.homingSpeed = opts.homingSpeed || 0;
+        this.enemyBullets.push(b);
+    },
+    update: function (dt) {
+        this._updateList(this.playerBullets, this._pPool, dt, false);
+        this._updateList(this.enemyBullets, this._ePool, dt, true);
+    },
+    _updateList: function (list, pool, dt, isEnemy) {
+        var cw = Game.Config.canvas.width, ch = Game.Config.canvas.height;
+        for (var i = list.length - 1; i >= 0; i--) {
+            var b = list[i];
+            if (isEnemy && b.homing) {
+                var p = Game.Player;
+                var spd = Math.hypot(b.vx, b.vy), va = Math.atan2(b.vy, b.vx);
+                var a = Game.U.angleTo(b.x, b.y, p.x, p.y);
+                var na = Game.U.turnToward(va, a, b.homingSpeed * dt);
+                b.vx = Math.cos(na) * spd; b.vy = Math.sin(na) * spd;
+            }
+            b.x += b.vx * dt; b.y += b.vy * dt; b.life -= dt;
+            if (b.life <= 0 || b.x < -20 || b.x > cw + 20 || b.y < -20 || b.y > ch + 20) {
+                list.splice(i, 1); pool.push(b);
+            }
+        }
+    },
+    collideWalls: function (map) {
+        this._wallHit(this.enemyBullets, this._ePool, map);
+        return this._wallHit(this.playerBullets, this._pPool, map);
+    },
+    _wallHit: function (list, pool, map) {
+        for (var i = list.length - 1; i >= 0; i--) {
+            var b = list[i];
+            if (map.hitBullet(b.x, b.y, b.radius, true)) { list.splice(i, 1); pool.push(b); }
+        }
+    },
+    clearEnemyBullets: function () { for (var i = 0; i < this.enemyBullets.length; i++) this._ePool.push(this.enemyBullets[i]); this.enemyBullets.length = 0; },
+    render: function (ctx) {
+        var i, b;
+        ctx.lineCap = 'round';
+        for (i = 0; i < this.enemyBullets.length; i++) {
+            b = this.enemyBullets[i];
+            ctx.fillStyle = b.color; ctx.globalAlpha = 0.85;
+            ctx.beginPath(); ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2); ctx.fill();
+            ctx.globalAlpha = 1;
+            ctx.fillStyle = 'rgba(255,255,255,0.6)'; ctx.beginPath(); ctx.arc(b.x, b.y, b.radius * 0.38, 0, Math.PI * 2); ctx.fill();
+        }
+        for (i = 0; i < this.playerBullets.length; i++) {
+            b = this.playerBullets[i];
+            // 细小的发光弹体：去掉粗大尾迹，只保留一点发光提示
+            ctx.shadowColor = b.color; ctx.shadowBlur = 5;
+            ctx.fillStyle = '#FFFFFF';
+            ctx.beginPath(); ctx.arc(b.x, b.y, b.radius * 0.55, 0, Math.PI * 2); ctx.fill();
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = b.color; ctx.globalAlpha = 0.16;
+            ctx.beginPath(); ctx.arc(b.x, b.y, b.radius * 0.95, 0, Math.PI * 2); ctx.fill();
+            ctx.globalAlpha = 1;
+        }
+        ctx.lineCap = 'butt';
+    },
+    clearAll: function () {
+        for (var i = 0; i < this.playerBullets.length; i++) this._pPool.push(this.playerBullets[i]);
+        for (var j = 0; j < this.enemyBullets.length; j++) this._ePool.push(this.enemyBullets[j]);
+        this.playerBullets.length = 0; this.enemyBullets.length = 0;
+    }
+};
+
+/* ========================= Map 地图（砖墙/钢墙/箱子/基地） ========================= */
+Game.Map = {
+    cols: 0, rows: 0, cell: 32, grid: [], playerSpawn: { x: 0, y: 0 },
+    base: { x: 0, y: 0, hp: 5, maxHp: 5, destroyed: false },
+    generate: function () {
+        var c = Game.Config.map; this.cols = c.cols; this.rows = c.rows; this.cell = c.cell;
+        var cols = this.cols, rows = this.rows;
+        this.grid = [];
+        for (var i = 0; i < cols; i++) { this.grid[i] = []; for (var j = 0; j < rows; j++) this.grid[i][j] = { type: 0, hp: 0 }; }
+        var bc = Math.floor(cols / 2), br = rows - 1;
+        this.base = { x: bc * this.cell + this.cell / 2, y: br * this.cell + this.cell / 2, hp: 5, maxHp: 5, destroyed: false };
+        this.playerSpawn = { x: 2.5 * this.cell, y: (rows - 1.5) * this.cell };
+        this._reserve(bc, br);
+        var bricks = 80, steels = 18, crates = 12;
+        while (bricks > 0) {
+            var x = Game.U.randInt(0, cols - 3), y = Game.U.randInt(0, rows - 3);
+            if (this._isReserved(x, y, 2, 2, bc, br)) continue;
+            var w = Game.U.randInt(1, 3), h = Game.U.randInt(1, 3);
+            for (var i = 0; i < w; i++) for (var j = 0; j < h; j++) {
+                var cc = x + i, rr = y + j;
+                if (cc < 0 || cc >= cols || rr < 0 || rr >= rows) continue;
+                if (this._isReserved(cc, rr, 1, 1, bc, br)) continue;
+                if (this.grid[cc][rr].type === 0) { this.grid[cc][rr] = { type: 1, hp: c.brickHp }; bricks--; }
+            }
+        }
+        while (steels > 0) {
+            var sx = Game.U.randInt(0, cols - 1), sy = Game.U.randInt(0, rows - 1);
+            if (this._isReserved(sx, sy, 1, 1, bc, br) || this.grid[sx][sy].type !== 0) continue;
+            this.grid[sx][sy] = { type: 2, hp: -1 }; steels--;
+        }
+        while (crates > 0) {
+            var cx = Game.U.randInt(0, cols - 1), cy = Game.U.randInt(0, rows - 1);
+            if (this._isReserved(cx, cy, 1, 1, bc, br) || this.grid[cx][cy].type !== 0) continue;
+            this.grid[cx][cy] = { type: 4, hp: 1 }; crates--; // type 4 = 箱子
+        }
+    },
+    _reserve: function (bc, br) { /* 基地周围留空 */ },
+    _isReserved: function (c, r, w, h, bc, br) {
+        for (var i = c; i < c + w; i++) for (var j = r; j < r + h; j++) {
+            if (i >= bc - 1 && i <= bc + 1 && j >= br - 2 && j <= br) return true;
+            if (i >= 1 && i <= 3 && j >= br - 2 && j <= br) return true;
+        }
+        return false;
+    },
+    isBlocked: function (x, y, r) {
+        var c0 = Math.max(0, Math.floor((x - r) / this.cell)), c1 = Math.min(this.cols - 1, Math.floor((x + r) / this.cell));
+        var r0 = Math.max(0, Math.floor((y - r) / this.cell)), r1 = Math.min(this.rows - 1, Math.floor((y + r) / this.cell));
+        for (var c = c0; c <= c1; c++) for (var rr = r0; rr <= r1; rr++) {
+            var g = this.grid[c][rr]; if (g.type === 0) continue;
+            if (Game.U.rectCircle(c * this.cell, rr * this.cell, this.cell, this.cell, x, y, r)) return true;
+        }
+        return false;
+    },
+    moveWithCollision: function (obj, dx, dy, r) {
+        if (dx !== 0) { obj.x += dx; if (this.isBlocked(obj.x, obj.y, r)) obj.x -= dx; }
+        if (dy !== 0) { obj.y += dy; if (this.isBlocked(obj.x, obj.y, r)) obj.y -= dy; }
+        // 约束在地图可视范围内
+        var maxX = this.cols * this.cell - r, maxY = this.rows * this.cell - r;
+        if (obj.x < r) obj.x = r; else if (obj.x > maxX) obj.x = maxX;
+        if (obj.y < r) obj.y = r; else if (obj.y > maxY) obj.y = maxY;
+    },
+    hitBullet: function (x, y, r, isEnemy) {
+        var c0 = Math.max(0, Math.floor((x - r) / this.cell)), c1 = Math.min(this.cols - 1, Math.floor((x + r) / this.cell));
+        var r0 = Math.max(0, Math.floor((y - r) / this.cell)), r1 = Math.min(this.rows - 1, Math.floor((y + r) / this.cell));
+        var hit = false;
+        for (var c = c0; c <= c1; c++) for (var rr = r0; rr <= r1; rr++) {
+            var g = this.grid[c][rr]; if (g.type === 0) continue;
+            if (!Game.U.rectCircle(c * this.cell, rr * this.cell, this.cell, this.cell, x, y, r)) continue;
+            hit = true;
+            if (g.type === 1 || g.type === 4) { g.hp--; Game.Particle.burst(x, y, '#888', 4, 120); if (g.hp <= 0) { g.type = 0; if (g.type === 0) Game.Particle.explode(x, y, '#888', 0.5); } }
+            else if (g.type === 3) this.damageBase(1);
+            if (g.type !== 2) return true;
+        }
+        return hit;
+    },
+    damageBase: function (dmg) {
+        if (this.base.destroyed) return;
+        var s = Game.Save.get('settings');
+        this.base.hp -= dmg;
+        Game.Particle.explode(this.base.x, this.base.y, '#FF3B5C', 1);
+        if (s.shake !== false) Game.addShake(4);
+        if (this.base.hp <= 0) { this.base.destroyed = true; Game.Particle.explode(this.base.x, this.base.y, '#FF3B5C', 3); Game.baseDestroyed = true; }
+    },
+    render: function (ctx) {
+        var c = this.cell;
+        // 战场底色 + 网格（地面拖尾/烟尘绘制在其下层，方块始终清晰）
+        ctx.fillStyle = Game.Config.colors.background;
+        ctx.fillRect(0, 0, this.cols * c, this.rows * c);
+        ctx.strokeStyle = Game.Config.colors.grid; ctx.lineWidth = 1;
+        for (var gi = 0; gi <= this.cols; gi++) { ctx.beginPath(); ctx.moveTo(gi * c, 0); ctx.lineTo(gi * c, this.rows * c); ctx.stroke(); }
+        for (var gj = 0; gj <= this.rows; gj++) { ctx.beginPath(); ctx.moveTo(0, gj * c); ctx.lineTo(this.cols * c, gj * c); ctx.stroke(); }
+        for (var i = 0; i < this.cols; i++) for (var j = 0; j < this.rows; j++) {
+            var g = this.grid[i][j], px = i * c, py = j * c;
+            if (g.type === 0) continue;
+            if (g.type === 1) {
+                var t = g.hp / Game.Config.map.brickHp; ctx.fillStyle = t > 0.5 ? Game.Config.colors.brickHigh : Game.Config.colors.brickLow;
+                ctx.fillRect(px + 1, py + 1, c - 2, c - 2); ctx.strokeStyle = 'rgba(0,229,255,0.15)'; ctx.strokeRect(px + 1, py + 1, c - 2, c - 2);
+            } else if (g.type === 2) {
+                ctx.fillStyle = Game.Config.colors.steel; ctx.fillRect(px + 1, py + 1, c - 2, c - 2); ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.strokeRect(px + 1, py + 1, c - 2, c - 2);
+            } else if (g.type === 4) {
+                ctx.fillStyle = '#5A4120'; ctx.fillRect(px + 2, py + 2, c - 4, c - 4); ctx.strokeStyle = '#C8903A'; ctx.strokeRect(px + 2, py + 2, c - 4, c - 4);
+            }
+        }
+        var b = this.base, bx = b.x, by = b.y;
+        ctx.fillStyle = 'rgba(80,90,120,0.8)'; ctx.fillRect(bx - 14, by - 14, 28, 28);
+        ctx.strokeStyle = 'rgba(0,229,255,0.5)'; ctx.lineWidth = 2; ctx.strokeRect(bx - 14, by - 14, 28, 28);
+        if (!b.destroyed) {
+            ctx.shadowColor = '#00E5FF'; ctx.shadowBlur = 14; ctx.fillStyle = b.hp > 2 ? '#00E5FF' : '#FF3B5C';
+            ctx.beginPath(); ctx.moveTo(bx, by - 9); ctx.lineTo(bx + 8, by); ctx.lineTo(bx, by + 9); ctx.lineTo(bx - 8, by); ctx.closePath(); ctx.fill();
+            ctx.shadowBlur = 0; ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.stroke();
+        } else { ctx.fillStyle = '#FF3B5C'; ctx.font = 'bold 12px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif'; ctx.textAlign = 'center'; ctx.fillText('已摧毁', bx, by + 4); }
+    }
+};
+
+/* ========================= Item 掉落（金币+补给箱） ========================= */
+Game.Item = {
+    items: [],
+    dropGold: function (x, y, total) {
+        var n = Math.min(total, 10); if (n <= 0) return;
+        var per = total / n;
+        for (var i = 0; i < n; i++) {
+            this.items.push({ x: x + Game.U.rand(-10, 10), y: y + Game.U.rand(-10, 10), kind: 'gold', value: per, vx: Game.U.rand(-60, 60), vy: Game.U.rand(-60, 60), life: 15, t: 0 });
+        }
+    },
+    maybeDropSupply: function (x, y) {
+        if (Game.U.chance(Game.Config.economy.supplyDropRate)) {
+            var type = Game.U.choice(['heal', 'ammo', 'shield']);
+            this.items.push({ x: x, y: y, kind: 'supply', type: type, life: 14, t: 0 });
+        }
+    },
+    update: function (dt) {
+        var p = Game.Player, pickupR = 28, magnetR = 100;
+        for (var i = this.items.length - 1; i >= 0; i--) {
+            var it = this.items[i]; it.t += dt; it.life -= dt;
+            if (it.kind === 'gold') {
+                var d2 = Game.U.dist2(it.x, it.y, p.x, p.y);
+                if (d2 < magnetR * magnetR) {
+                    var a = Game.U.angleTo(it.x, it.y, p.x, p.y);
+                    it.x += Math.cos(a) * 160 * dt; it.y += Math.sin(a) * 160 * dt;
+                } else { it.x += (it.vx || 0) * dt; it.y += (it.vy || 0) * dt; it.vx *= (1 - 3 * dt); it.vy *= (1 - 3 * dt); }
+            }
+            if (Game.U.dist2(it.x, it.y, p.x, p.y) < pickupR * pickupR) {
+                if (it.kind === 'gold') { Game.Economy.addRaw(it.value || 1); Game.Audio.coin(); }
+                else { p.applySupply(it.type); Game.Audio.pickup(); }
+                this.items.splice(i, 1); continue;
+            }
+            if (it.life <= 0) this.items.splice(i, 1);
+        }
+    },
+    render: function (ctx) {
+        for (var i = 0; i < this.items.length; i++) {
+            var it = this.items[i], tw = it.t * 4, alpha = Math.min(1, it.life);
+            ctx.globalAlpha = alpha;
+            if (it.kind === 'gold') {
+                ctx.save(); ctx.translate(it.x, it.y); ctx.rotate(tw * 0.8);
+                ctx.shadowColor = '#FFD700'; ctx.shadowBlur = 6; ctx.fillStyle = '#FFD700';
+                ctx.beginPath(); ctx.moveTo(0, -5); ctx.lineTo(4, 0); ctx.lineTo(0, 5); ctx.lineTo(-4, 0); ctx.closePath(); ctx.fill();
+                ctx.shadowBlur = 0; ctx.restore();
+            } else {
+                ctx.shadowColor = '#FFD700'; ctx.shadowBlur = 12; ctx.fillStyle = '#FFD700';
+                ctx.beginPath(); ctx.arc(it.x, it.y - 6, 8, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
+                ctx.fillStyle = '#0A0E1A'; ctx.font = 'bold 10px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+                ctx.fillText({heal:'+',ammo:'A',shield:'S'}[it.type], it.x, it.y - 6); ctx.textBaseline = 'alphabetic';
+            }
+            ctx.globalAlpha = 1;
+        }
+    },
+    clearAll: function () { this.items.length = 0; }
+};
+
+/* ========================= Weapon 武器系统 ========================= */
+Game.Weapon = {
+    currentId: 'rapid', ammo: {}, fireCd: 0,
+    reset: function () {
+        this.currentId = 'rapid'; this.ammo = {}; this.fireCd = 0;
+        var w = Game.Config.weapons;
+        for (var k in w) this.ammo[k] = w[k].ammo;
+    },
+    switchTo: function (id) {
+        var w = Game.Config.weapons[id]; if (!w) return;
+        if (this.ammo[id] === 0) { Game.Audio.noAmmo(); return false; }
+        this.currentId = id; Game.Audio.switch(); return true;
+    },
+    damageMult: function (id) {
+        var up = Game.Save.get('upgrades');
+        var base = 1 + (up.damage || 0) * 0.1;
+        base *= 1 + (up[id] || 0) * 0.2;
+        if (Game.Player && Game.Player.dmgMult) base *= Game.Player.dmgMult;
+        return base;
+    },
+    armorMult: function (armorType) { return Game.Config.armorMult[this.currentId][armorType] || 1; },
+    calcDamage: function (base, armorType) { return base * this.armorMult(armorType) * this.damageMult(this.currentId); },
+    fire: function (muzzle, angle) {
+        var id = this.currentId, w = Game.Config.weapons[id];
+        var cd = w.cd / (1 + (Game.Player.rapidMult || 0)); // rapidMult 由肉鸽射速强化叠加
+        if (this.fireCd > 0) return false;
+        if (w.ammo > 0) { if (this.ammo[id] <= 0) { this.switchTo('rapid'); Game.Audio.noAmmo(); return false; } this.ammo[id]--; }
+        this.fireCd = cd;
+        var dmg = this.damageMult(id) * w.damage;
+        var pl = Game.Player, pierce = w.pierce + (pl.pierceBonus || 0), split = (pl.splitBonus || 0);
+        for (var i = 0; i < w.pellets; i++) {
+            var a = angle;
+            if (w.pellets > 1) a = angle - w.spread / 2 + w.spread * i / (w.pellets - 1);
+            Game.Bullet.spawnPlayer(muzzle.x, muzzle.y, a, w.speed, { damage: dmg, color: w.color, pierce: pierce, split: split > 0 ? split : 0, weaponId: id });
+        }
+        Game.Particle.muzzle(muzzle.x, muzzle.y, angle, w.color); // 枪口发光提示（短促且细小）
+        Game.Audio.shoot();
+        return true;
+    },
+    getAmmo: function (id) { return this.ammo[id]; },
+    addAmmo: function (id) { var w = Game.Config.weapons[id]; if (w.ammo > 0) this.ammo[id] = Math.min(Math.round(w.ammo * (1 + (Game.Player.ammoMult || 0))), this.ammo[id] + 10); },
+    refillAll: function () { var w = Game.Config.weapons; for (var k in w) if (w[k].ammo > 0) this.ammo[k] = Math.round(w[k].ammo * (1 + (Game.Player.ammoMult || 0))); }
+};
+
+/* ========================= Combo 连杀 ========================= */
+Game.Combo = {
+    streak: 0, timer: 0,
+    onKill: function () {
+        this.streak++; this.timer = 2;
+        var names = { 2: 'Double Kill!', 3: 'Triple Kill!', 4: 'Quad Kill!', 5: 'Rampage!' };
+        if (names[this.streak]) { Game.UI.showBanner(names[this.streak], '#FFD700'); Game.Audio.combo(); }
+        else if (this.streak > 5 && this.streak % 5 === 0) { Game.UI.showBanner(this.streak + ' KILL!', '#FF9500'); }
+    },
+    update: function (dt) {
+        if (this.timer > 0) { this.timer -= dt; if (this.timer <= 0) this.streak = 0; }
+    }
+};
+
+/* ========================= Economy 经济 ========================= */
+Game.Economy = {
+    runGold: 0,
+    resetRun: function () { this.runGold = 0; },
+    addRaw: function (v) {
+        var d = Game.Save.getData(); v = Math.max(1, Math.round(v));
+        d.gold += v; d.stats.goldEarned += v; this.runGold += v;
+        Game.Save.save(); Game.Achievements.check('gold', v);
+    }
+};
+
+/* ========================= Run 单局战绩 ========================= */
+Game.Run = {
+    score: 0, kills: 0, time: 0, damage: 0,
+    reset: function () { this.score = 0; this.kills = 0; this.time = 0; this.damage = 0; },
+    addScore: function (n) { this.score += n; }
+};
+
+/* ========================= Player 玩家坦克 ========================= */
+Game.Player = {
+    x: 0, y: 0, angle: 0, turret: 0, radius: 16,
+    hp: 5, maxHp: 5, speed: 220, alive: true,
+    shieldTimer: 0, invinc: 0,
+    pulseCd: 0, pulseMax: 8, empCd: 0, empMax: 20,
+    // 肉鸽/商店派生属性（refreshBuffs 计算，weapon.js/item.js 读取）
+    rapidMult: 1, speedMult: 1, dmgMult: 1, pierceBonus: 0, splitBonus: 0, ammoMult: 0, lifesteal: 0, _treadT: 0,
+
+    reset: function () {
+        var cfg = Game.Config.player, d = Game.Save.getData(), up = d.upgrades;
+        this.maxHp = cfg.maxHp + (up.hp || 0);
+        this.hp = this.maxHp;
+        this.speed = cfg.speed * (1 + (up.speed || 0) * 0.08);
+        this.radius = cfg.radius;
+        this.alive = true; this.shieldTimer = 0; this.invinc = 0;
+        this.pulseCd = 0; this.empCd = 0;
+        this.pulseMax = cfg.skills.pulse.cd; this.empMax = cfg.skills.emp.cd;
+        this.refreshBuffs();
+        if (Game.Shop && Game.Shop.bought) {
+            if (Game.Shop.bought.shield) this.shieldTimer = 6;
+            if (Game.Shop.bought.ammo) Game.Weapon.refillAll();
+        }
+        this.x = Game.Map.playerSpawn.x; this.y = Game.Map.playerSpawn.y;
+        this.angle = -Math.PI / 2; this.turret = -Math.PI / 2;
+        this._treadT = 0;
+    },
+    refreshBuffs: function () {
+        var b = Game.Card.buffs;
+        this.rapidMult = 1 + (b.rapid || 0) * 0.15;
+        this.speedMult = 1 + (b.speed || 0) * 0.10;
+        this.dmgMult = 1 + (b.dmg || 0) * 0.15;
+        this.pierceBonus = (b.pierce || 0);
+        this.splitBonus = (b.split || 0);
+        this.ammoMult = (b.ammo || 0) * 0.2;
+        this.lifesteal = (b.lifesteal || 0) * 0.05;
+    },
+    update: function (dt) {
+        if (!this.alive) return;
+        if (this.invinc > 0) this.invinc -= dt;
+        if (this.shieldTimer > 0) this.shieldTimer -= dt;
+        if (this.pulseCd > 0) this.pulseCd -= dt;
+        if (this.empCd > 0) this.empCd -= dt;
+        Game.Weapon.fireCd = Math.max(0, Game.Weapon.fireCd - dt);
+        var mv = Game.Input.getMove();
+        if (mv.x !== 0 || mv.y !== 0) {
+            var targetA = Math.atan2(mv.y, mv.x);
+            this.angle = Game.U.turnToward(this.angle, targetA, Game.Config.player.bodyAngleTurn * dt);
+            var sp = this.speed * this.speedMult;
+            Game.Map.moveWithCollision(this, mv.x * sp * dt, mv.y * sp * dt, this.radius);
+            this._treadT -= dt;
+            if (this._treadT <= 0) { this._treadT = 0.04; Game.Particle.tread(this.x, this.y, this.angle, sp); }
+        }
+        this.turret = Game.U.angleTo(this.x, this.y, Game.Input.mouse.x, Game.Input.mouse.y);
+        if (Game.Input.justPressed('1')) Game.Weapon.switchTo('rapid');
+        else if (Game.Input.justPressed('2')) Game.Weapon.switchTo('shotgun');
+        else if (Game.Input.justPressed('3')) Game.Weapon.switchTo('sniper');
+        if (Game.Input.justPressed(' ') || Game.Input.justPressed('q') || Game.Input.justPressed('Q')) this.castPulse();
+        if (Game.Input.justPressed('e') || Game.Input.justPressed('E')) this.castEmp();
+        if (Game.Input.mouse.down) {
+            var mx = this.x + Math.cos(this.turret) * (this.radius + 8);
+            var my = this.y + Math.sin(this.turret) * (this.radius + 8);
+            Game.Weapon.fire({ x: mx, y: my }, this.turret);
+        }
+    },
+    castPulse: function () {
+        if (this.pulseCd > 0) return;
+        this.pulseCd = this.pulseMax;
+        var cfg = Game.Config.player.skills.pulse;
+        var bl = Game.Bullet.enemyBullets;
+        for (var i = bl.length - 1; i >= 0; i--) {
+            if (Game.U.dist2(bl[i].x, bl[i].y, this.x, this.y) < cfg.radius * cfg.radius) {
+                Game.Bullet._ePool.push(bl[i]); bl.splice(i, 1);
+            }
+        }
+        Game.Enemy.pulse(cfg.radius, cfg.damage, cfg.knockback);
+        if (Game.Boss.boss) Game.Boss.hit(cfg.damage);
+        Game.Particle.pulseRing(this.x, this.y, '#00E5FF', cfg.radius * 2);
+        Game.Audio.skill(); Game.addShake(6);
+    },
+    castEmp: function () {
+        if (this.empCd > 0) return;
+        this.empCd = this.empMax;
+        var cfg = Game.Config.player.skills.emp;
+        Game.Enemy.freezeAll(cfg.freezeTime);
+        if (Game.Boss.boss) Game.Boss.freeze(cfg.bossFreezeTime);
+        Game.Particle.pulseRing(this.x, this.y, '#B24BFF', 420);
+        Game.Audio.emp(); Game.UI.showBanner('EMP 冻结!', '#B24BFF');
+    },
+    takeHit: function (dmg) {
+        if (!this.alive || this.invinc > 0 || this.shieldTimer > 0) return;
+        this.hp -= dmg; this.invinc = Game.Config.player.invincibleTime;
+        Game.Particle.burst(this.x, this.y, '#FF3B5C', 14, 220);
+        Game.Particle.floatText(this.x, this.y - this.radius - 6, '-' + dmg, '#FF5E7E');
+        Game.addShake(7); Game.UI.dmg = 0.5; Game.Audio.hit();
+        if (this.hp <= 0) { this.hp = 0; this.alive = false; Game.Particle.explode(this.x, this.y, '#00E5FF', 2); Game.Audio.gameover(); }
+    },
+    heal: function (n) { if (!this.alive || this.hp <= 0) return; this.hp = Math.min(this.maxHp, this.hp + n); },
+    applySupply: function (type) {
+        if (type === 'heal') { this.heal(1); Game.Particle.floatText(this.x, this.y - 30, '+1 HP', '#7CFC00'); }
+        else if (type === 'ammo') { Game.Weapon.addAmmo('shotgun'); Game.Weapon.addAmmo('sniper'); Game.Particle.floatText(this.x, this.y - 30, 'AMMO', '#FFB65C'); }
+        else if (type === 'shield') { this.shieldTimer = 8; Game.Particle.floatText(this.x, this.y - 30, 'SHIELD', '#FFD700'); }
+    },
+    render: function (ctx) {
+        if (!this.alive) return;
+        if (this.invinc > 0 && Math.floor(this.invinc * 20) % 2 === 0) return;
+        var C = Game.Config.colors;
+        ctx.save(); ctx.translate(this.x, this.y);
+        // 护盾
+        if (this.shieldTimer > 0) {
+            ctx.strokeStyle = 'rgba(255,215,0,0.7)'; ctx.lineWidth = 2;
+            ctx.shadowColor = '#FFD700'; ctx.shadowBlur = 12;
+            ctx.beginPath(); ctx.arc(0, 0, this.radius + 9, 0, Math.PI * 2); ctx.stroke();
+            ctx.shadowBlur = 0;
+        }
+        // —— 车体（随行进方向旋转）——
+        ctx.save(); ctx.rotate(this.angle);
+        ctx.shadowColor = C.player; ctx.shadowBlur = 12;
+        // 履带
+        ctx.fillStyle = '#162430';
+        Game.U.rr(ctx, -17, -13, 7, 26, 2); ctx.fill();
+        Game.U.rr(ctx, 10, -13, 7, 26, 2); ctx.fill();
+        ctx.fillStyle = 'rgba(0,229,255,0.30)';
+        for (var t = -11; t <= 11; t += 4) { ctx.fillRect(-17, t, 7, 2); ctx.fillRect(10, t, 7, 2); }
+        // 车身（六边形机甲外壳 + 渐变）
+        var g = ctx.createLinearGradient(-14, -11, 14, 11);
+        g.addColorStop(0, '#0e4b5a'); g.addColorStop(0.5, '#0a2a33'); g.addColorStop(1, '#051b22');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.moveTo(-1, -12); ctx.lineTo(9, -12); ctx.lineTo(14, -6);
+        ctx.lineTo(14, 6); ctx.lineTo(9, 12); ctx.lineTo(-1, 12); ctx.lineTo(-14, 0);
+        ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = 'rgba(0,229,255,0.9)'; ctx.lineWidth = 1.2; ctx.stroke();
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#7DF9FF'; ctx.fillRect(-3, -3, 6, 6);
+        ctx.restore();
+        // —— 炮塔 + 炮管（随鼠标瞄准）——
+        ctx.save(); ctx.rotate(this.turret);
+        ctx.shadowColor = C.player; ctx.shadowBlur = 10;
+        ctx.fillStyle = '#0d3f4c'; ctx.beginPath(); ctx.arc(0, 0, 9, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = 'rgba(0,229,255,0.9)'; ctx.lineWidth = 1.2; ctx.stroke();
+        var lg = ctx.createLinearGradient(6, 0, 26, 0);
+        lg.addColorStop(0, '#C8F7FF'); lg.addColorStop(1, '#7DF9FF');
+        ctx.fillStyle = lg; Game.U.rr(ctx, 7, -3, 20, 6, 3); ctx.fill();
+        ctx.fillStyle = '#00E5FF'; ctx.fillRect(27, -4, 3, 8);
+        ctx.shadowBlur = 0;
+        ctx.restore();
+        ctx.restore();
+    }
+};
+
+/* ========================= Enemy 敌人 + 战术协调器 ========================= */
+Game.Enemy = {
+    enemies: [], pool: [], coordTimer: 0,
+    _make: function () { return { type:'scout', x:0,y:0,hp:1,maxHp:1,speed:100,radius:13,armorType:'none', dmgMult:1, fireTimer:1, fireInterval:1, burst:0, angle:0, flash:0, frozen:0, tactic:'chase', tacticTimer:0, kx:0, ky:0, _treadT:0 }; },
+    reset: function () { this.enemies.length = 0; this.coordTimer = Game.U.rand(3, 5); },
+    spawn: function (type, x, y, hpMult, dmgMult) {
+        var cfg = Game.Config.enemy[type], e = this.pool.pop() || this._make();
+        e.type = type; e.x = x; e.y = y;
+        e.maxHp = e.hp = Math.max(1, Math.round(cfg.hp * (hpMult || 1)));
+        e.speed = cfg.speed; e.radius = cfg.radius; e.armorType = cfg.armorType; e.dmgMult = dmgMult || 1;
+        e.fireInterval = cfg.fireCd || 1.5; e.fireTimer = e.fireInterval * Game.U.rand(0.6, 1.4);
+        e.burst = 0; e.angle = Game.U.angleTo(x, y, Game.Player.x, Game.Player.y);
+        e.flash = 0; e.frozen = 0; e.tactic = 'chase'; e.tacticTimer = 0; e.kx = 0; e.ky = 0;
+        this.enemies.push(e); return e;
+    },
+    _fire: function (e, angle, speed, dmg, o) {
+        Game.Bullet.spawnEnemy(e.x, e.y, angle, speed || 220, {
+            damage: (dmg || 1) * (e.dmgMult || 1),
+            homing: !!(o && o.homing), homingSpeed: (o && o.homingSpeed) || 0
+        });
+    },
+    _behave: function (e, dt, p) {
+        var cfg = Game.Config.enemy[e.type], a = Game.U.angleTo(e.x, e.y, p.x, p.y);
+        var d2 = Game.U.dist2(e.x, e.y, p.x, p.y);
+        var tx = p.x, ty = p.y;
+        if (e.tactic === 'flank') {
+            var perp = a + (Math.random() < 0.5 ? 1 : -1) * Math.PI / 2;
+            tx = p.x + Math.cos(perp) * 140; ty = p.y + Math.sin(perp) * 140;
+            e.tacticTimer -= dt; if (e.tacticTimer <= 0) e.tactic = 'chase';
+        } else if (e.tactic === 'retreat') {
+            tx = e.x - Math.cos(a) * 50; ty = e.y - Math.sin(a) * 50;
+            e.tacticTimer -= dt; if (e.tacticTimer <= 0 || d2 > 300 * 300) e.tactic = 'chase';
+        }
+        var ta = Game.U.angleTo(e.x, e.y, tx, ty);
+        e.angle = Game.U.turnToward(e.angle, ta, 3.2 * dt);
+        var sp = e.speed;
+        var vx = 0, vy = 0;
+        switch (e.type) {
+            case 'scout':
+                if (d2 > 190 * 190) { vx = Math.cos(e.angle) * sp; vy = Math.sin(e.angle) * sp; }
+                else if (d2 < 150 * 150) { vx = -Math.cos(e.angle) * sp; vy = -Math.sin(e.angle) * sp; }
+                else { vx = Math.cos(e.angle + Math.PI / 2) * sp * 0.6; vy = Math.sin(e.angle + Math.PI / 2) * sp * 0.6; }
+                if (e.fireTimer <= 0) { e.fireTimer = e.fireInterval; this._fire(e, a + Game.U.rand(-0.08, 0.08), 220, 1); }
+                break;
+            case 'assault':
+                if (d2 > 250 * 250) { vx = Math.cos(e.angle) * sp; vy = Math.sin(e.angle) * sp; }
+                else if (e.fireTimer <= 0) { e.fireTimer = e.fireInterval; for (var k = -1; k <= 1; k++) this._fire(e, a + k * 0.12, 260, 1); }
+                break;
+            case 'heavy':
+                if (d2 > 320 * 320) { vx = Math.cos(e.angle) * sp; vy = Math.sin(e.angle) * sp; }
+                else if (e.fireTimer <= 0) { e.fireTimer = e.fireInterval; for (var s = -2; s <= 2; s++) this._fire(e, a + s * 0.14, 220, 1); }
+                break;
+            case 'suicide':
+                vx = Math.cos(e.angle) * sp; vy = Math.sin(e.angle) * sp;
+                break;
+        }
+        if (e.kx || e.ky) { vx += e.kx; vy += e.ky; e.kx *= (1 - 6 * dt); e.ky *= (1 - 6 * dt); }
+        if (vx || vy) { Game.Map.moveWithCollision(e, vx * dt, vy * dt, e.radius); e._treadT -= dt; if (e._treadT <= 0) { e._treadT = 0.06; Game.Particle.tread(e.x, e.y, e.angle, e.speed); } }
+    },
+    update: function (dt) {
+        var p = Game.Player;
+        for (var i = this.enemies.length - 1; i >= 0; i--) {
+            var e = this.enemies[i];
+            if (e.frozen > 0) { e.frozen -= dt; continue; }
+            e.flash = Math.max(0, e.flash - dt);
+            e.fireTimer -= dt;
+            this._behave(e, dt, p);
+            e.x = Game.U.clamp(e.x, e.radius, Game.Config.canvas.width - e.radius);
+            e.y = Game.U.clamp(e.y, e.radius, Game.Config.canvas.height - e.radius);
+            if (e.type === 'suicide' && Game.U.dist2(e.x, e.y, p.x, p.y) < Math.pow(e.radius + p.radius, 2)) {
+                this._explodeSuicide(e); this.enemies.splice(i, 1); this.pool.push(e);
+            }
+        }
+        this._coordinator(dt);
+    },
+    _coordinator: function (dt) {
+        this.coordTimer -= dt;
+        if (this.coordTimer > 0 || this.enemies.length < 2) return;
+        var tl = Game.Level.tacticLevel();
+        this.coordTimer = Game.U.rand(4, 7) - tl * 2; if (this.coordTimer < 1.5) this.coordTimer = 1.5;
+        var r = Math.random(), type = r < 0.4 ? 'flank' : (r < 0.8 ? 'focus' : 'retreat');
+        var group = [], n = Math.min(this.enemies.length, 3);
+        for (var i = 0; i < n; i++) group.push(this.enemies[Game.U.randInt(0, this.enemies.length - 1)]);
+        for (var j = 0; j < group.length; j++) { group[j].tactic = type; group[j].tacticTimer = Game.U.rand(1.5, 3); }
+        if (type === 'focus') for (var k = 0; k < group.length; k++) group[k].fireTimer = 0.1;
+    },
+    pulse: function (radius, dmg, knockback) {
+        for (var i = this.enemies.length - 1; i >= 0; i--) {
+            var e = this.enemies[i], d = Math.sqrt(Game.U.dist2(e.x, e.y, Game.Player.x, Game.Player.y));
+            if (d < radius + e.radius) {
+                e.hp -= dmg; e.flash = 0.1;
+                var ka = Game.U.angleTo(Game.Player.x, Game.Player.y, e.x, e.y);
+                e.kx = Math.cos(ka) * knockback; e.ky = Math.sin(ka) * knockback;
+                if (e.hp <= 0) this.kill(e);
+            }
+        }
+    },
+    freezeAll: function (t) { for (var i = 0; i < this.enemies.length; i++) this.enemies[i].frozen = t; },
+    takeHit: function (e, dmg, weaponId) {
+        var finalDmg = dmg * (Game.Config.armorMult[weaponId || 'rapid'][e.armorType] || 1);
+        e.hp -= finalDmg; e.flash = 0.08;
+        Game.Run.damage += finalDmg;
+        if (Game.Player.lifesteal) Game.Player.heal(finalDmg * Game.Player.lifesteal);
+        Game.Particle.burst(e.x, e.y, '#88DDFF', 4, 150);
+        Game.Particle.floatText(e.x, e.y - e.radius, '-' + Math.round(finalDmg), '#FFFFFF');
+        Game.Audio.hitEnemy();
+        if (e.hp <= 0) this.kill(e);
+        return finalDmg;
+    },
+    _explodeSuicide: function (e) {
+        Game.Particle.explode(e.x, e.y, '#FF9500', 1.1); Game.Audio.explode(); Game.addShake(4);
+        var r = Game.Config.enemy.suicide.blastRadius;
+        if (Game.U.dist2(e.x, e.y, Game.Player.x, Game.Player.y) < Math.pow(r + Game.Player.radius, 2)) Game.Player.takeHit(1 * e.dmgMult);
+    },
+    kill: function (e) {
+        var cfg = Game.Config.enemy[e.type];
+        Game.Particle.explode(e.x, e.y, e.armorType === 'heavy' ? '#8899AA' : '#FF9500', 1);
+        Game.Audio.explode();
+        if (e.type === 'suicide') this._explodeSuicide(e);
+        Game.Item.dropGold(e.x, e.y, Math.max(1, Math.round(cfg.gold * Game.Level.diffGold())));
+        Game.Item.maybeDropSupply(e.x, e.y);
+        Game.Run.addScore(cfg.score); Game.Run.kills++;
+        Game.Save.getData().stats.kills++; Game.Save.save();
+        Game.Combo.onKill(); Game.Achievements.check('kill', 1);
+    },
+    render: function (ctx) {
+        var types = { scout: '#FF3B5C', assault: '#FF7A5A', heavy: '#8B9BB8', suicide: '#FF9500' };
+        for (var i = 0; i < this.enemies.length; i++) {
+            var e = this.enemies[i], r = e.radius;
+            var col = types[e.type] || '#FF3B5C';
+            var body = e.flash > 0 ? '#FFFFFF' : col;
+            ctx.save(); ctx.translate(e.x, e.y); ctx.rotate(e.angle);
+            ctx.shadowColor = col; ctx.shadowBlur = 10;
+            if (e.type === 'scout') {
+                ctx.fillStyle = body; ctx.beginPath();
+                ctx.moveTo(r, 0); ctx.lineTo(-r * 0.7, -r * 0.8); ctx.lineTo(-r * 0.35, 0); ctx.lineTo(-r * 0.7, r * 0.8);
+                ctx.closePath(); ctx.fill();
+                ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 1; ctx.stroke();
+                ctx.fillStyle = '#0A0E1A'; ctx.beginPath(); ctx.arc(-r * 0.1, 0, r * 0.35, 0, Math.PI * 2); ctx.fill();
+            } else if (e.type === 'assault') {
+                ctx.fillStyle = body; ctx.beginPath();
+                ctx.moveTo(r, 0); ctx.lineTo(r * 0.2, -r); ctx.lineTo(-r, -r * 0.7); ctx.lineTo(-r, r * 0.7); ctx.lineTo(r * 0.2, r);
+                ctx.closePath(); ctx.fill();
+                ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 1; ctx.stroke();
+                ctx.fillStyle = '#1B2735'; ctx.fillRect(-r, -r * 0.55, r * 0.9, r * 0.3);
+                ctx.fillStyle = '#0A0E1A'; ctx.fillRect(2, -r * 0.18, r, r * 0.36);
+            } else if (e.type === 'heavy') {
+                ctx.fillStyle = body; Game.U.rr(ctx, -r, -r, r * 2, r * 2, 4); ctx.fill();
+                ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 1.5; ctx.stroke();
+                ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.beginPath(); ctx.moveTo(0, -r); ctx.lineTo(0, r); ctx.stroke();
+                ctx.fillStyle = '#0A0E1A'; ctx.fillRect(2, -r * 0.25, r * 1.1, r * 0.5);
+                ctx.fillStyle = '#FFD700'; ctx.fillRect(-r * 0.9, -r * 0.7, r * 0.5, r * 0.28);
+            } else {
+                ctx.fillStyle = body; ctx.beginPath(); ctx.arc(0, 0, r * 0.8, 0, Math.PI * 2); ctx.fill();
+                ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 1; ctx.stroke();
+                ctx.fillStyle = '#FF9500'; ctx.shadowColor = '#FF9500'; ctx.shadowBlur = 14;
+                ctx.beginPath(); ctx.arc(0, 0, r * 0.4, 0, Math.PI * 2); ctx.fill();
+            }
+            ctx.shadowBlur = 0;
+            if (e.armorType === 'heavy' || e.armorType === 'light') {
+                ctx.fillStyle = e.armorType === 'heavy' ? '#FFD700' : '#9FC6FF';
+                ctx.fillRect(r - 3, -r - 7, 6, 4);
+            }
+            ctx.restore();
+        }
+    }
+};
+
+/* ========================= Boss 4个 + 3阶段弹幕 ========================= */
+Game.Boss = {
+    boss: null, active: false,
+    spawn: function (id, hpMult, dmgMult) {
+        var cfg = Game.Config.boss[id];
+        var b = { id:id, name:cfg.name, color:cfg.color, maxHp:Math.round(cfg.hp * (hpMult || 1)), hp:0,
+            speed:cfg.speed, radius:cfg.radius, x:480, y:90, angle:-Math.PI/2, phase:1, fireTimer:2,
+            frozen:0, flash:0, dmgMult:dmgMult || 1, spiralA:0, moveA:0, summonTimer:0 };
+        b.hp = b.maxHp;
+        this.boss = b; this.active = true;
+        Game.Audio.bossAlarm(); Game.UI.startTransition('boss'); Game.UI.showBanner('BOSS: ' + cfg.name, cfg.color);
+    },
+    _fire: function (x, y, angle, speed, dmg, o) {
+        Game.Bullet.spawnEnemy(x, y, angle, speed, { damage: (dmg || 1) * (this.boss.dmgMult || 1), homing: !!(o && o.homing), homingSpeed: (o && o.homingSpeed) || 0 });
+    },
+    _fan: function (n, spread, speed) { var b = this.boss, p = Game.Player, base = Game.U.angleTo(b.x, b.y, p.x, p.y); for (var i = 0; i < n; i++) { var a = base - spread / 2 + spread * i / Math.max(1, n - 1); this._fire(b.x, b.y, a, speed, 1); } },
+    _ring: function (n, speed) { var b = this.boss; for (var i = 0; i < n; i++) this._fire(b.x, b.y, Math.PI * 2 * i / n, speed, 1); },
+    _homing: function () { var b = this.boss; for (var i = 0; i < 3; i++) this._fire(b.x, b.y, Game.U.rand(0, Math.PI * 2), 180, 1, { homing: true, homingSpeed: 2.4 }); },
+    _spiral: function (speed) { var b = this.boss; b.spiralA += 0.7; this._fire(b.x, b.y, b.spiralA, speed, 1); },
+    _cross: function (speed) { var b = this.boss; for (var i = 0; i < 8; i++) this._fire(b.x, b.y, Math.PI * 2 * i / 8, speed, 1); },
+    _summon: function () { for (var i = 0; i < 2; i++) Game.Enemy.spawn('scout', this.boss.x + Game.U.rand(-50, 50), this.boss.y + Game.U.rand(20, 60), Game.Level.diffHp(), Game.Level.diffDmg()); },
+    _attack: function () {
+        var b = this.boss, ph = b.phase;
+        if (b.id === 'sentinel') { if (ph === 1) this._fan(7, 1.1, 180); else if (ph === 2) { this._ring(16, 150); if (Game.U.chance(0.4)) this._summon(); } else { this._spiral(200); if (Game.U.chance(0.5)) this._fire(b.x, b.y, Game.U.angleTo(b.x, b.y, Game.Player.x, Game.Player.y), 320, 1); } }
+        else if (b.id === 'cannon') { if (ph === 1) { var p = Game.Player, a = Game.U.angleTo(b.x, b.y, p.x, p.y); for (var i = 0; i < 3; i++) this._fire(b.x, b.y, a + Game.U.rand(-0.05, 0.05), 460, 1); } else if (ph === 2) { this._fan(3, 0.4, 240); if (Game.U.chance(0.6)) this._homing(); } else this._cross(200); }
+        else if (b.id === 'ghost') { if (ph === 1) this._fan(5, 1.0, 220); else if (ph === 2) { this._fan(9, 1.6, 200); b.moveA = Game.U.rand(0, Math.PI * 2); } else { for (var s = 0; s < 3; s++) this._fire(b.x, b.y, b.spiralA + s * 2.09, 240, 1); b.spiralA += 0.4; } }
+        else { if (ph === 1) { for (var g = -3; g <= 3; g++) this._fire(b.x, b.y, -Math.PI / 2 + g * 0.2, 160, 1); } else if (ph === 2) { this._ring(20, 150); if (Game.U.chance(0.6)) this._homing(); } else { this._ring(12, 220); this._fan(7, 1.4, 240); if (Game.U.chance(0.5)) this._summon(); } }
+    },
+    update: function (dt) {
+        var b = this.boss; if (!b) { this.active = false; return; }
+        if (b.frozen > 0) { b.frozen -= dt; return; }
+        b.flash = Math.max(0, b.flash - dt);
+        var ratio = b.hp / b.maxHp;
+        b.phase = ratio > 0.66 ? 1 : (ratio > 0.33 ? 2 : 3);
+        b.x += Math.cos(b.moveA) * b.speed * dt * 0.5; b.y += Math.sin(b.moveA) * b.speed * dt * 0.25;
+        if (b.id === 'ghost') { b.x += Math.cos(b.moveA) * b.speed * dt * 0.8; b.y += Math.sin(b.moveA) * b.speed * dt * 0.35; }
+        b.x = Game.U.clamp(b.x, b.radius + 10, Game.Config.canvas.width - b.radius - 10);
+        b.y = Game.U.clamp(b.y, b.radius + 10, 280);
+        b.angle = Game.U.angleTo(b.x, b.y, Game.Player.x, Game.Player.y);
+        b.fireTimer -= dt;
+        if (b.fireTimer <= 0) { b.fireTimer = b.phase === 3 ? 0.7 : (b.phase === 2 ? 1.0 : 1.4); this._attack(); }
+    },
+    hit: function (dmg, weaponId) {
+        var b = this.boss; if (!b) return;
+        var finalDmg = dmg * (Game.Config.armorMult[weaponId || 'rapid'].none || 1);
+        b.hp -= finalDmg; b.flash = 0.08; Game.Run.damage += finalDmg;
+        if (Game.Player.lifesteal) Game.Player.heal(finalDmg * Game.Player.lifesteal);
+        Game.Particle.burst(b.x, b.y, b.color, 3, 140);
+        Game.Particle.floatText(b.x, b.y - b.radius, '-' + Math.round(finalDmg), '#FFFFFF');
+        Game.Audio.hitEnemy();
+        if (b.hp <= 0) this.kill();
+    },
+    freeze: function (t) { if (this.boss) this.boss.frozen = t; },
+    kill: function () {
+        var b = this.boss, cfg = Game.Config.boss[b.id];
+        Game.Particle.explode(b.x, b.y, b.color, 3); Game.Audio.explode(); Game.addShake(8);
+        Game.Item.dropGold(b.x + Game.U.rand(-20, 20), b.y + Game.U.rand(-20, 20), Math.max(1, Math.round((cfg.gold || 100) * Game.Level.diffGold())));
+        Game.Run.addScore(cfg.score || 800); Game.Combo.onKill();
+        Game.Save.getData().stats.bossKills[b.id] = true; Game.Save.save();
+        Game.Achievements.check('bossKill', b.id);
+        Game.UI.showBanner(b.name + ' 已被摧毁!', b.color);
+        this.boss = null; this.active = false;
+    },
+    render: function (ctx) {
+        var b = this.boss; if (!b) return;
+        var R = b.radius;
+        ctx.save(); ctx.translate(b.x, b.y);
+        // 冻结环
+        if (b.frozen > 0) { ctx.strokeStyle = '#B24BFF'; ctx.lineWidth = 2; ctx.shadowColor = '#B24BFF'; ctx.shadowBlur = 10; ctx.beginPath(); ctx.arc(0, 0, R + 8, 0, Math.PI * 2); ctx.stroke(); ctx.shadowBlur = 0; }
+        ctx.rotate(b.angle);
+        // 外围装甲环
+        ctx.shadowColor = b.color; ctx.shadowBlur = 24;
+        ctx.strokeStyle = b.flash > 0 ? '#FFF' : 'rgba(255,255,255,0.4)'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(0, 0, R, 0, Math.PI * 2); ctx.stroke();
+        // 六边形装甲本体
+        var g = ctx.createLinearGradient(-R, -R, R, R);
+        g.addColorStop(0, b.flash > 0 ? '#FFF' : '#3a1030'); g.addColorStop(0.5, b.flash > 0 ? '#FFF' : b.color); g.addColorStop(1, '#1b0a2a');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        for (var k = 0; k < 6; k++) { var a = Math.PI / 3 * k - Math.PI / 6; var px = Math.cos(a) * R, py = Math.sin(a) * R * 0.9; if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py); }
+        ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.lineWidth = 2; ctx.stroke();
+        // 旋转能量核心
+        ctx.shadowBlur = 0; ctx.rotate(Game.time * 1.5);
+        ctx.fillStyle = b.flash > 0 ? '#FFF' : '#FF2ECC'; ctx.beginPath(); ctx.arc(0, 0, R * 0.35, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#FFF'; ctx.beginPath(); ctx.arc(0, 0, R * 0.14, 0, Math.PI * 2); ctx.fill();
+        ctx.rotate(-Game.time * 1.5); ctx.rotate(-b.angle);
+        // 主炮
+        ctx.rotate(b.angle);
+        ctx.shadowColor = b.color; ctx.shadowBlur = 10;
+        ctx.fillStyle = b.flash > 0 ? '#FFF' : '#E8E6FF'; Game.U.rr(ctx, 6, -6, R + 12, 12, 4); ctx.fill();
+        ctx.shadowBlur = 0; ctx.rotate(-b.angle);
+        ctx.restore();
+        // 血条
+        var w = 420, x = (Game.Config.canvas.width - w) / 2, y = 16;
+        ctx.fillStyle = 'rgba(0,0,0,0.55)'; Game.U.rr(ctx, x - 4, y - 4, w + 8, 14, 4); ctx.fill();
+        ctx.fillStyle = '#FF3B5C'; ctx.fillRect(x, y, w * Math.max(0, b.hp / b.maxHp), 6);
+        ctx.strokeStyle = 'rgba(255,255,255,0.4)'; ctx.lineWidth = 1; Game.U.rr(ctx, x - 4, y - 4, w + 8, 14, 4); ctx.stroke();
+        ctx.fillStyle = '#C8F7FF'; ctx.font = 'bold 13px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif'; ctx.textAlign = 'center'; ctx.fillText(b.name + ' · 阶段 ' + b.phase, Game.Config.canvas.width / 2, y + 28);
+    }
+};
+
+/* ========================= Level 关卡管理 ========================= */
+Game.Level = {
+    index: 0, difficulty: 'normal', mode: 'campaign',
+    start: function (idx, diff, mode) { this.index = idx || 0; this.difficulty = diff || 'normal'; this.mode = mode || 'campaign'; },
+    get: function () { return this.mode === 'endless' ? null : (Game.Config.levels[this.index] || null); },
+    _d: function () { return Game.Config.difficulties[this.difficulty]; },
+    diffHp: function () { return this._d().hp; },
+    diffDmg: function () { return this._d().dmg; },
+    diffCount: function () { return this._d().count; },
+    diffGold: function () { return this._d().gold; },
+    tacticLevel: function () { return this._d().tactic; }
+};
+
+/* ========================= Shop 商店 ========================= */
+Game.Shop = {
+    bought: { shield: 0, ammo: 0, bomb: 0 },
+    resetBought: function () { this.bought = { shield: 0, ammo: 0, bomb: 0 }; },
+    getCost: function (id) {
+        var u = Game.Config.economy.upgrades[id], lvl = Game.Save.getData().upgrades[id] || 0;
+        return Math.round(u.baseCost * Math.pow(u.costGrowth, lvl));
+    },
+    getCostConsumable: function (id) { return Game.Config.economy.consumables[id].cost; },
+    buy: function (id) {
+        var d = Game.Save.getData(), u = Game.Config.economy.upgrades[id], lvl = d.upgrades[id] || 0;
+        if (lvl >= u.max) return 'max';
+        var cost = this.getCost(id);
+        if (d.gold < cost) return 'poor';
+        d.gold -= cost; d.upgrades[id] = lvl + 1; Game.Save.save(); Game.Audio.pickup();
+        return 'ok';
+    },
+    buyConsumable: function (id) {
+        var d = Game.Save.getData(), c = Game.Config.economy.consumables[id];
+        if (!c || this.bought[id]) return 'owned';
+        if (d.gold < c.cost) return 'poor';
+        d.gold -= c.cost; this.bought[id] = 1; Game.Save.save(); Game.Audio.pickup();
+        return 'ok';
+    }
+};
+
+/* ========================= Card 肉鸽强化 ========================= */
+Game.Card = {
+    buffs: {}, choices: [],
+    reset: function () { this.buffs = {}; this.choices = []; },
+    apply: function (id) { this.buffs[id] = (this.buffs[id] || 0) + 1; Game.Player.refreshBuffs(); },
+    roll: function () {
+        var pool = Game.Config.card.pool.slice(); this.choices = [];
+        while (this.choices.length < Game.Config.card.chooseCount && pool.length > 0) {
+            var idx = Game.U.randInt(0, pool.length - 1), c = pool.splice(idx, 1)[0];
+            if ((this.buffs[c.id] || 0) >= c.max) continue;
+            this.choices.push(c);
+        }
+    }
+};
+
+/* ========================= Wave 波次生成 ========================= */
+Game.Wave = {
+    mode: 'campaign', wave: 0, pending: 0, spawnTimer: 0, spawnInterval: 0.9,
+    betweenTimer: 2, waveActive: false, complete: false, bossSpawned: false,
+    start: function () {
+        this.wave = 0; this.pending = 0; this.betweenTimer = 2; this.waveActive = false;
+        this.complete = false; this.bossSpawned = false; this.mode = Game.Level.mode;
+    },
+    _spawnPos: function () {
+        var r = Math.random(), w = Game.Config.canvas.width, h = Game.Config.canvas.height;
+        if (r < 0.5) return { x: Game.U.rand(80, w - 80), y: -24 };
+        if (r < 0.75) return { x: -24, y: Game.U.rand(60, h / 2) };
+        return { x: w + 24, y: Game.U.rand(60, h / 2) };
+    },
+    _types: function () { var l = Game.Level.get(); return l ? l.enemies : ['scout', 'assault', 'heavy', 'suicide']; },
+    _pick: function () {
+        if (this.mode === 'endless') {
+            var w = this.wave, arr = ['scout', 'scout'];
+            if (w >= 2) arr.push('assault');
+            if (w >= 3) arr.push('suicide');
+            if (w >= 4) arr.push('heavy');
+            return Game.U.choice(arr);
+        }
+        return Game.U.choice(this._types());
+    },
+    _count: function () {
+        if (this.mode === 'endless') return Math.round(Game.Config.endless.baseCount + this.wave * Game.Config.endless.countGrowth);
+        return Math.round((3 + this.wave * 2) * Game.Level.diffCount());
+    },
+    _hpMult: function () {
+        var m = Game.Level.diffHp();
+        if (this.mode === 'endless') m *= 1 + this.wave * Game.Config.endless.hpGrowth;
+        return m;
+    },
+    _spawnOne: function () {
+        var pos = this._spawnPos();
+        Game.Enemy.spawn(this._pick(), pos.x, pos.y, this._hpMult(), Game.Level.diffDmg());
+        this.pending--;
+    },
+    nextWave: function () {
+        this.wave++;
+        if (this.mode === 'endless' && this.wave % Game.Config.endless.bossEvery === 0) {
+            var bosses = Object.keys(Game.Config.boss);
+            this.bossSpawned = true;
+            Game.Boss.spawn(Game.U.choice(bosses), this._hpMult(), Game.Level.diffDmg());
+            this.waveActive = false; return;
+        }
+        var lvl = Game.Level.get();
+        if (this.mode === 'campaign') {
+            if (this.wave <= lvl.waves) { this.pending = this._count(); this.spawnTimer = 0.3; this.waveActive = true; }
+            else if (lvl.boss && !this.bossSpawned) { this.bossSpawned = true; Game.Boss.spawn(lvl.boss, Game.Level.diffHp(), Game.Level.diffDmg()); this.waveActive = false; }
+            else { this.complete = true; this.waveActive = false; }
+        } else { this.pending = this._count(); this.spawnTimer = 0.3; this.waveActive = true; }
+    },
+    update: function (dt) {
+        if (this.complete) return;
+        var d = Game.Save.getData();
+        if (this.mode === 'endless' && this.wave > (d.stats.maxEndlessWave || 0)) { d.stats.maxEndlessWave = this.wave; Game.Save.save(); }
+        if (this.bossSpawned && !Game.Boss.active && this.pending <= 0 && Game.Enemy.enemies.length === 0 && this.waveActive === false) {
+            if (this.mode === 'campaign') { this.complete = true; return; }
+            else { this.bossSpawned = false; this.betweenTimer = 2; return; }
+        }
+        if (Game.Boss.active) return;
+        if (!this.waveActive) { this.betweenTimer -= dt; if (this.betweenTimer <= 0) this.nextWave(); return; }
+        if (this.pending > 0) {
+            this.spawnTimer -= dt;
+            if (this.spawnTimer <= 0) { this._spawnOne(); this.spawnTimer = this.spawnInterval; }
+        } else if (Game.Enemy.enemies.length === 0) { this.waveActive = false; this.betweenTimer = 1.2; }
+    }
+};
+
+/* ========================= Achievements 成就 ========================= */
+Game.Achievements = {
+    check: function (event, payload) {
+        var d = Game.Save.getData(), unlocked = false, list = Game.Config.achievements;
+        for (var i = 0; i < list.length; i++) {
+            var a = list[i]; if (d.achievements[a.id]) continue;
+            var ok = false, s = d.stats;
+            if (a.type === 'kills') ok = s.kills >= a.target;
+            else if (a.type === 'noHitClear') ok = s.noHitClears >= a.target;
+            else if (a.type === 'bossKill') ok = !!s.bossKills[payload];
+            else if (a.type === 'bossAll') ok = Object.keys(s.bossKills).length >= a.target;
+            else if (a.type === 'weaponMax') ok = (d.upgrades.rapid >= 5 && d.upgrades.shotgun >= 5 && d.upgrades.sniper >= 5);
+            else if (a.type === 'goldEarned') ok = s.goldEarned >= a.target;
+            else if (a.type === 'levelClear') ok = d.progress > a.target;
+            else if (a.type === 'endlessWave') ok = s.maxEndlessWave >= a.target;
+            if (ok) { d.achievements[a.id] = true; unlocked = true; Game.UI.showBanner('成就解锁: ' + a.name, '#FFD700'); Game.Audio.achievement(); }
+        }
+        if (unlocked) Game.Save.save();
+    }
+};
+
+/* ========================= Leaderboard 排行榜 ========================= */
+Game.Leaderboard = {
+    add: function (entry) {
+        var d = Game.Save.getData();
+        d.leaderboard.push(entry);
+        d.leaderboard.sort(function (a, b) { return b.score - a.score; });
+        if (d.leaderboard.length > 10) d.leaderboard.length = 10;
+        Game.Save.save();
+    },
+    getTop: function () { return Game.Save.getData().leaderboard || []; }
+};
+
+/* ========================= Audio 扩展（背景氛围音） ========================= */
+Game.Audio.startMusic = function () {
+    if (this.music) return; var ctx = this.ensure(); if (!ctx) return;
+    var o1 = ctx.createOscillator(), o2 = ctx.createOscillator(), g = ctx.createGain();
+    o1.type = 'sawtooth'; o1.frequency.value = 55; o2.type = 'sawtooth'; o2.frequency.value = 55.5;
+    var f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 200;
+    g.gain.value = 0.03 * Game.Config.audio.musicVolume;
+    o1.connect(f); o2.connect(f); f.connect(g); g.connect(ctx.destination); o1.start(); o2.start();
+    this.music = { o1: o1, o2: o2 };
+};
+Game.Audio.stopMusic = function () { if (this.music) { try { this.music.o1.stop(); this.music.o2.stop(); } catch (e) {} this.music = null; } };
+
+/* ========================= Combat 碰撞结算 ========================= */
+Game.Combat = {
+    _splinter: function (b) {
+        if (!b.split || b.split <= 0) return;
+        var base = Math.atan2(b.vy, b.vx);
+        for (var i = 0; i < b.split; i++) {
+            var a = base + Game.U.rand(-0.5, 0.5);
+            Game.Bullet.spawnPlayer(b.x, b.y, a, 300, { damage: b.damage * 0.5, color: b.color, pierce: 0, split: 0, weaponId: b.weaponId });
+        }
+    },
+    update: function () {
+        var ps = Game.Bullet.playerBullets, i, j;
+        for (i = ps.length - 1; i >= 0; i--) {
+            var b = ps[i], consumed = false;
+            if (Game.Boss.boss && Game.U.circleCollide(b.x, b.y, b.radius, Game.Boss.boss.x, Game.Boss.boss.y, Game.Boss.boss.radius)) {
+                Game.Boss.hit(b.damage, b.weaponId);
+                if (b.pierce > 0) b.pierce--; else { this._splinter(b); consumed = true; }
+            }
+            if (!consumed) {
+                for (j = Game.Enemy.enemies.length - 1; j >= 0; j--) {
+                    var e = Game.Enemy.enemies[j];
+                    if (Game.U.circleCollide(b.x, b.y, b.radius, e.x, e.y, e.radius)) {
+                        Game.Enemy.takeHit(e, b.damage, b.weaponId);
+                        if (b.pierce > 0) { b.pierce--; break; }
+                        this._splinter(b); consumed = true; break;
+                    }
+                }
+            }
+            if (consumed) { ps.splice(i, 1); Game.Bullet._pPool.push(b); }
+        }
+        var es = Game.Bullet.enemyBullets;
+        for (i = es.length - 1; i >= 0; i--) {
+            var eb = es[i];
+            if (Game.U.circleCollide(eb.x, eb.y, eb.radius, Game.Player.x, Game.Player.y, Game.Player.radius)) {
+                Game.Player.takeHit(eb.damage); es.splice(i, 1); Game.Bullet._ePool.push(eb); continue;
+            }
+            var bs = Game.Map.base;
+            if (!bs.destroyed && Game.U.circleCollide(eb.x, eb.y, eb.radius, bs.x, bs.y, 15)) { Game.Map.damageBase(1); es.splice(i, 1); Game.Bullet._ePool.push(eb); }
+        }
+    }
+};
+
+/* ========================= UI 精致 HUD / 迷你地图 / 武器轮盘 / 过渡 ========================= */
+Game.UI = {
+    banner: { text: '', color: '#fff', timer: 0 },
+    transition: null, flash: 0, dmg: 0, buttons: [], sliders: [], clickFx: [], shake: 0,
+    showBanner: function (text, color) { this.banner.text = text; this.banner.color = color || '#FFD700'; this.banner.timer = 1.6; },
+    startTransition: function (type, data) { this.transition = { type: type, timer: 0, duration: 1.3, data: data || {} }; },
+    update: function (dt) {
+        if (this.banner.timer > 0) this.banner.timer -= dt;
+        if (this.flash > 0) this.flash -= dt;
+        if (this.dmg > 0) this.dmg -= dt;
+        if (this.transition) { this.transition.timer += dt; if (this.transition.timer > this.transition.duration) this.transition = null; }
+    },
+    _reset: function () { this.buttons = []; this.sliders = []; },
+    _lockIcon: function (ctx, x, y) {
+        ctx.save(); ctx.translate(x, y);
+        ctx.fillStyle = '#9FB4C8'; ctx.strokeStyle = '#C7D6E4'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(0, -4, 6, Math.PI, 0); ctx.stroke();
+        ctx.fillStyle = '#9FB4C8'; Game.U.rr(ctx, -9, -4, 18, 15, 3); ctx.fill();
+        ctx.fillStyle = '#0A1220'; ctx.beginPath(); ctx.arc(0, 2, 2.5, 0, Math.PI * 2); ctx.fill(); ctx.fillRect(-1, 2, 2, 5);
+        ctx.restore();
+    },
+    _stars: function (ctx, x, y, count) {
+        for (var i = 0; i < 3; i++) {
+            var sx = x + (i - 1) * 22, on = i < count;
+            ctx.fillStyle = on ? '#FFD700' : 'rgba(255,255,255,0.15)';
+            if (on) { ctx.shadowColor = '#FFD700'; ctx.shadowBlur = 6; }
+            ctx.beginPath();
+            for (var k = 0; k < 10; k++) { var a = -Math.PI / 2 + k * Math.PI / 5, r = k % 2 === 0 ? 8 : 3.5, px = sx + Math.cos(a) * r, py = y + 1 + Math.sin(a) * r; if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py); }
+            ctx.closePath(); ctx.fill(); ctx.shadowBlur = 0;
+        }
+    },
+    // 统一图标绘制（几何符号，科技风轮廓）
+    _icon: function (ctx, id, x, y, s, color) {
+        color = color || '#00E5FF';
+        ctx.save(); ctx.translate(x, y);
+        ctx.fillStyle = color; ctx.strokeStyle = color;
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        switch (id) {
+            case 'play':
+                ctx.shadowColor = color; ctx.shadowBlur = 8;
+                ctx.beginPath(); ctx.moveTo(-s * 0.45, -s * 0.65); ctx.lineTo(s * 0.8, 0); ctx.lineTo(-s * 0.45, s * 0.65); ctx.closePath(); ctx.fill();
+                ctx.shadowBlur = 0; break;
+            case 'endless':
+                ctx.lineWidth = Math.max(2, s * 0.22);
+                ctx.beginPath(); ctx.arc(-s * 0.38, 0, s * 0.35, Math.PI * 0.5, Math.PI * 1.5); ctx.arc(s * 0.38, 0, s * 0.35, -Math.PI * 0.5, Math.PI * 0.5); ctx.stroke(); break;
+            case 'trophy':
+                ctx.lineWidth = Math.max(1.5, s * 0.13);
+                ctx.beginPath(); ctx.moveTo(-s * 0.55, -s * 0.6); ctx.lineTo(-s * 0.55, -s * 0.1); ctx.lineTo(-s * 0.75, -s * 0.1); ctx.lineTo(-s * 0.3, s * 0.55); ctx.lineTo(s * 0.3, s * 0.55); ctx.lineTo(s * 0.75, -s * 0.1); ctx.lineTo(s * 0.55, -s * 0.1); ctx.lineTo(s * 0.55, -s * 0.6); ctx.closePath(); ctx.stroke();
+                ctx.fillRect(-s * 0.3, s * 0.6, s * 0.6, s * 0.18); break;
+            case 'rank':
+                ctx.lineWidth = Math.max(1.5, s * 0.13);
+                for (var ri = 0; ri < 3; ri++) { var rh = s * (0.35 + ri * 0.25), rxx = -s * 0.7 + ri * s * 0.7; ctx.strokeRect(rxx, -rh / 2, s * 0.5, rh); } break;
+            case 'gear':
+                ctx.lineWidth = Math.max(1.5, s * 0.13);
+                ctx.beginPath(); ctx.arc(0, 0, s * 0.62, 0, Math.PI * 2); ctx.stroke();
+                ctx.beginPath(); ctx.arc(0, 0, s * 0.22, 0, Math.PI * 2); ctx.stroke();
+                for (var g = 0; g < 6; g++) { var ga = g * Math.PI / 3; ctx.beginPath(); ctx.moveTo(Math.cos(ga) * s * 0.3, Math.sin(ga) * s * 0.3); ctx.lineTo(Math.cos(ga) * s * 0.62, Math.sin(ga) * s * 0.62); ctx.stroke(); } break;
+            case 'back':
+                ctx.lineWidth = Math.max(2, s * 0.18);
+                ctx.beginPath(); ctx.moveTo(s * 0.6, 0); ctx.lineTo(-s * 0.7, 0); ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(-s * 0.2, -s * 0.5); ctx.lineTo(-s * 0.7, 0); ctx.lineTo(-s * 0.2, s * 0.5); ctx.stroke(); break;
+            case 'lock':
+                ctx.lineWidth = Math.max(1.8, s * 0.16);
+                ctx.beginPath(); ctx.arc(0, -s * 0.25, s * 0.38, Math.PI, 0); ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(-s * 0.38, -s * 0.25); ctx.lineTo(-s * 0.38, s * 0.1); ctx.lineTo(s * 0.38, s * 0.1); ctx.lineTo(s * 0.38, -s * 0.25); ctx.stroke();
+                ctx.fillRect(-s * 0.62, s * 0.05, s * 1.24, s * 0.6);
+                ctx.fillStyle = '#0A1220'; ctx.beginPath(); ctx.arc(0, s * 0.3, s * 0.14, 0, Math.PI * 2); ctx.fill();
+                ctx.fillStyle = color; ctx.fillRect(-s * 0.05, s * 0.3, s * 0.1, s * 0.26); break;
+            case 'coin':
+                ctx.shadowColor = color; ctx.shadowBlur = 6;
+                ctx.beginPath(); ctx.arc(0, 0, s * 0.7, 0, Math.PI * 2); ctx.fill();
+                ctx.shadowBlur = 0; ctx.fillStyle = 'rgba(0,0,0,0.25)';
+                ctx.beginPath(); ctx.arc(0, 0, s * 0.48, 0, Math.PI * 2); ctx.fill();
+                ctx.fillStyle = color; ctx.font = 'bold ' + Math.round(s) + 'px "Rajdhani", "Microsoft YaHei", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('¥', 0, s * 0.02); break;
+            case 'heart':
+                ctx.lineWidth = Math.max(1.6, s * 0.14);
+                ctx.beginPath(); ctx.arc(-s * 0.25, -s * 0.15, s * 0.32, Math.PI * 0.8, Math.PI * 1.8); ctx.arc(s * 0.25, -s * 0.15, s * 0.32, -Math.PI * 0.8, Math.PI * 0.2); ctx.lineTo(0, s * 0.65); ctx.closePath(); ctx.stroke(); break;
+            case 'damage':
+                ctx.lineWidth = Math.max(1.8, s * 0.16);
+                ctx.beginPath(); ctx.moveTo(0, s * 0.7); ctx.lineTo(0, -s * 0.25); ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(-s * 0.32, -s * 0.05); ctx.lineTo(0, -s * 0.7); ctx.lineTo(s * 0.32, -s * 0.05); ctx.stroke(); break;
+            case 'speed':
+                ctx.shadowColor = color; ctx.shadowBlur = 6;
+                ctx.beginPath(); ctx.moveTo(s * 0.15, -s * 0.75); ctx.lineTo(-s * 0.55, s * 0.1); ctx.lineTo(0, s * 0.1); ctx.lineTo(-s * 0.15, s * 0.75); ctx.lineTo(s * 0.55, -s * 0.1); ctx.lineTo(0, -s * 0.1); ctx.closePath(); ctx.fill(); ctx.shadowBlur = 0; break;
+            case 'rapid':
+                ctx.lineWidth = Math.max(1.6, s * 0.12);
+                ctx.beginPath(); ctx.moveTo(-s * 0.9, -s * 0.2); ctx.lineTo(0, -s * 0.2); ctx.lineTo(s * 0.9, -s * 0.2); ctx.moveTo(-s * 0.9, 0); ctx.lineTo(0, 0); ctx.lineTo(s * 0.9, 0); ctx.moveTo(-s * 0.9, s * 0.2); ctx.lineTo(0, s * 0.2); ctx.lineTo(s * 0.9, s * 0.2); ctx.stroke(); break;
+            case 'shotgun':
+                ctx.lineWidth = Math.max(1.6, s * 0.12);
+                ctx.beginPath(); ctx.moveTo(-s * 0.8, s * 0.4); ctx.lineTo(s * 0.1, -s * 0.1); ctx.moveTo(0, s * 0.55); ctx.lineTo(s * 0.1, -s * 0.1); ctx.moveTo(s * 0.3, s * 0.4); ctx.lineTo(s * 0.1, -s * 0.1); ctx.stroke();
+                ctx.fillRect(-s * 0.9, s * 0.35, s * 0.4, s * 0.25); break;
+            case 'sniper':
+                ctx.lineWidth = Math.max(1.6, s * 0.12);
+                ctx.beginPath(); ctx.arc(0, 0, s * 0.5, 0, Math.PI * 2); ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(0, -s * 0.95); ctx.lineTo(0, s * 0.95); ctx.moveTo(-s * 0.95, 0); ctx.lineTo(s * 0.95, 0); ctx.stroke();
+                ctx.fillStyle = color; ctx.beginPath(); ctx.arc(0, 0, s * 0.16, 0, Math.PI * 2); ctx.fill(); break;
+            case 'shield':
+                ctx.lineWidth = Math.max(1.6, s * 0.12);
+                ctx.beginPath(); ctx.moveTo(0, -s * 0.65); ctx.lineTo(s * 0.5, -s * 0.35); ctx.lineTo(s * 0.5, s * 0.15); ctx.quadraticCurveTo(s * 0.5, s * 0.55, 0, s * 0.75); ctx.quadraticCurveTo(-s * 0.5, s * 0.55, -s * 0.5, s * 0.15); ctx.lineTo(-s * 0.5, -s * 0.35); ctx.closePath(); ctx.stroke();
+                ctx.fillStyle = 'rgba(255,255,255,0.25)'; ctx.beginPath(); ctx.moveTo(0, -s * 0.5); ctx.lineTo(s * 0.28, -s * 0.3); ctx.lineTo(0, -s * 0.05); ctx.closePath(); ctx.fill(); break;
+            case 'ammo':
+                ctx.beginPath(); ctx.moveTo(-s * 0.3, -s * 0.6); ctx.lineTo(s * 0.3, -s * 0.6); ctx.lineTo(s * 0.3, s * 0.25); ctx.lineTo(s * 0.55, s * 0.55); ctx.lineTo(s * 0.55, s * 0.72); ctx.lineTo(-s * 0.55, s * 0.72); ctx.lineTo(-s * 0.55, s * 0.55); ctx.lineTo(-s * 0.3, s * 0.25); ctx.closePath(); ctx.fill(); break;
+            case 'bomb':
+                ctx.beginPath(); ctx.arc(0, 0, s * 0.55, 0, Math.PI * 2); ctx.fill();
+                ctx.strokeStyle = 'rgba(0,0,0,0.4)'; ctx.lineWidth = Math.max(1, s * 0.08); ctx.beginPath(); ctx.moveTo(s * 0.3, -s * 0.5); ctx.quadraticCurveTo(s * 0.6, -s * 0.7, s * 0.5, -s * 0.95); ctx.stroke(); break;
+            case 'flag':
+                ctx.strokeStyle = color; ctx.lineWidth = Math.max(1.5, s * 0.1);
+                ctx.beginPath(); ctx.moveTo(-s * 0.7, -s * 0.7); ctx.lineTo(-s * 0.7, s * 0.75); ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(-s * 0.65, -s * 0.6); ctx.lineTo(s * 0.5, -s * 0.3); ctx.lineTo(-s * 0.65, s * 0.05); ctx.closePath(); ctx.fill(); break;
+            case 'skull':
+                ctx.lineWidth = Math.max(1.4, s * 0.1);
+                ctx.beginPath(); ctx.arc(0, -s * 0.1, s * 0.5, 0, Math.PI * 2); ctx.stroke();
+                ctx.fillRect(-s * 0.35, s * 0.28, s * 0.7, s * 0.45);
+                ctx.fillStyle = '#0A1220'; ctx.beginPath(); ctx.arc(-s * 0.2, -s * 0.05, s * 0.12, 0, Math.PI * 2); ctx.fill(); ctx.beginPath(); ctx.arc(s * 0.2, -s * 0.05, s * 0.12, 0, Math.PI * 2); ctx.fill(); break;
+            case 'cross': // 医疗/补给十字
+                ctx.fillRect(-s * 0.2, -s * 0.7, s * 0.4, s * 1.4); ctx.fillRect(-s * 0.7, -s * 0.2, s * 1.4, s * 0.4); break;
+            case 'help':
+                ctx.lineWidth = Math.max(1.6, s * 0.14);
+                ctx.beginPath(); ctx.arc(0, 0, s * 0.62, 0, Math.PI * 2); ctx.stroke();
+                ctx.fillStyle = color; ctx.font = 'bold ' + Math.round(s * 1.1) + 'px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+                ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('?', 0, s * 0.02); break;
+            default:
+                ctx.beginPath(); ctx.arc(0, 0, s * 0.5, 0, Math.PI * 2); ctx.stroke();
+        }
+        ctx.restore();
+    },
+    btn: function (x, y, w, h, label, cb, o) {
+        o = o || {}; var ctx = Game.ctx, mx = Game.Input.mouse.x, my = Game.Input.mouse.y;
+        var hover = mx >= x && mx <= x + w && my >= y && my <= y + h;
+        var disabled = !!o.disabled, col = disabled ? '#8A97A8' : (o.color || '#C8F7FF');
+        var accent = disabled ? 'rgba(140,150,165,0.35)' : (hover ? '#00E5FF' : 'rgba(0,229,255,0.5)');
+        ctx.fillStyle = disabled ? 'rgba(255,255,255,0.03)' : (hover ? 'rgba(0,229,255,0.18)' : 'rgba(0,10,24,0.55)');
+        Game.U.rr(ctx, x, y, w, h, 6); ctx.fill();
+        ctx.strokeStyle = disabled ? 'rgba(140,150,165,0.3)' : (hover ? '#00E5FF' : 'rgba(0,229,255,0.4)');
+        ctx.lineWidth = hover ? 1.6 : 1; ctx.stroke();
+        // 左侧强调条
+        ctx.fillStyle = accent; Game.U.rr(ctx, x, y + 6, 3, h - 12, 2); ctx.fill();
+        // 可选图标
+        var tx = x + w / 2, hasIcon = !!o.icon;
+        if (hasIcon) {
+            var is = o.iconSize || Math.min(18, h * 0.42);
+            this._icon(ctx, o.icon, x + 26, y + h / 2, is, disabled ? '#8A97A8' : (o.iconColor || '#00E5FF'));
+            tx = x + 44 + (w - 44) / 2;
+        }
+        var fs = o.font || 16;
+        ctx.fillStyle = col; ctx.font = (o.weight || 700) + ' ' + fs + 'px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        var lines = String(label).split('\n'), lh = fs + 4, y0 = y + h / 2 - (lines.length - 1) * lh / 2;
+        for (var li = 0; li < lines.length; li++) ctx.fillText(lines[li], tx, y0 + li * lh);
+        ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+        this.buttons.push({ x: x, y: y, w: w, h: h, cb: disabled ? null : cb });
+    },
+    feedback: function (x, y) { Game.Audio.uiClick(); this.clickFx.push({ x: x, y: y, t: Game.time }); this.shake = 5; },
+    click: function () {
+        var mx = Game.Input.mouse.x, my = Game.Input.mouse.y;
+        for (var i = 0; i < this.buttons.length; i++) { var b = this.buttons[i]; if (mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h) { if (b.cb) { this.feedback(mx, my); b.cb(); } return true; } }
+        return false;
+    },
+    slider: function (x, y, w, obj, key, min, max, label, fmt) {
+        var ctx = Game.ctx, value = obj[key], t = (value - min) / (max - min);
+        ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fillRect(x, y, w, 6);
+        ctx.fillStyle = '#00E5FF'; ctx.fillRect(x, y, Math.max(0, w * t), 6);
+        ctx.fillStyle = '#C8F7FF'; ctx.font = '13px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif'; ctx.textAlign = 'left';
+        ctx.fillText(label, x, y - 12); ctx.textAlign = 'right'; ctx.fillText(fmt(value), x + w, y - 12); ctx.textAlign = 'left';
+        this.sliders.push({ x: x, y: y - 8, w: w, h: 20, min: min, max: max, obj: obj, key: key });
+    },
+    sliderDrag: function () {
+        if (!Game.Input.mouse.down) return false;
+        var mx = Game.Input.mouse.x, my = Game.Input.mouse.y, hit = false;
+        for (var i = 0; i < this.sliders.length; i++) { var s = this.sliders[i]; if (mx >= s.x && mx <= s.x + s.w && my >= s.y && my <= s.y + s.h) { s.obj[s.key] = Game.U.clamp(s.min + (mx - s.x) / s.w * (s.max - s.min), s.min, s.max); hit = true; } }
+        return hit;
+    },
+    renderMenuBg: function (ctx) {
+        var w = Game.Config.canvas.width, h = Game.Config.canvas.height, t = Game.time;
+        // 菜单点击震动：整帧画面轻微抖动（配合清脆受击音效），随帧快速衰减
+        if (this.shake > 0.3) {
+            ctx.translate(Game.U.rand(-this.shake, this.shake), Game.U.rand(-this.shake, this.shake));
+            this.shake *= 0.68;
+        } else {
+            this.shake = 0;
+        }
+        var g = ctx.createLinearGradient(0, 0, 0, h); g.addColorStop(0, '#1A2A45'); g.addColorStop(1, '#0D1626');
+        ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+        var g2 = ctx.createLinearGradient(0, 0, 0, 150); g2.addColorStop(0, 'rgba(0,229,255,0.16)'); g2.addColorStop(1, 'rgba(0,229,255,0)');
+        ctx.fillStyle = g2; ctx.fillRect(0, 0, w, 150);
+        ctx.strokeStyle = 'rgba(0,229,255,0.10)'; ctx.lineWidth = 1;
+        var off = (t * 20) % 48;
+        for (var x = -h; x < w + h; x += 48) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x - h, h); ctx.stroke(); }
+        ctx.strokeStyle = 'rgba(0,229,255,0.07)';
+        for (var y = off; y < h; y += 48) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
+        for (var s = 0; s < 24; s++) { var sx = (s * 137.5 + t * 8) % w, sy = (s * 61.3 + Math.sin(t + s) * 30) % h; ctx.fillStyle = 'rgba(0,229,255,0.45)'; ctx.fillRect(sx, sy, 2, 2); }
+        // 菜单点击受击脉冲（扩散圆环 + 中心闪光）
+        for (var ci = this.clickFx.length - 1; ci >= 0; ci--) {
+            var cf = this.clickFx[ci], et = t - cf.t;
+            if (et > 0.32) { this.clickFx.splice(ci, 1); continue; }
+            var k = et / 0.32, r = 8 + k * 46;
+            ctx.strokeStyle = 'rgba(0,229,255,' + (0.65 * (1 - k)) + ')'; ctx.lineWidth = 2 * (1 - k) + 0.5;
+            ctx.beginPath(); ctx.arc(cf.x, cf.y, r, 0, Math.PI * 2); ctx.stroke();
+            ctx.strokeStyle = 'rgba(255,255,255,' + (0.4 * (1 - k)) + ')'; ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.arc(cf.x, cf.y, r * 0.6, 0, Math.PI * 2); ctx.stroke();
+            ctx.fillStyle = 'rgba(0,229,255,' + (0.22 * (1 - k)) + ')';
+            ctx.beginPath(); ctx.arc(cf.x, cf.y, r * 0.4, 0, Math.PI * 2); ctx.fill();
+        }
+    },
+    title: function (ctx, y) {
+        var t = Game.time, dy = Math.sin(t * 2) * 4, cx = Game.Config.canvas.width / 2;
+        // 主标题渐变
+        var g = ctx.createLinearGradient(cx - 160, 0, cx + 160, 0);
+        g.addColorStop(0, '#00E5FF'); g.addColorStop(0.5, '#EAFBFF'); g.addColorStop(1, '#00E5FF');
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.shadowColor = '#00E5FF'; ctx.shadowBlur = 30;
+        ctx.fillStyle = g; ctx.font = '900 50px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+        ctx.fillText('赛博坦克大战', cx, y + dy);
+        ctx.shadowBlur = 0;
+        // 副标题
+        ctx.fillStyle = 'rgba(200,247,255,0.9)'; ctx.font = '700 15px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+        ctx.fillText('C Y B E R   T A N K   B A T T L E', cx, y + 32 + dy);
+        // 装饰线 + 中央菱形
+        ctx.fillStyle = 'rgba(0,229,255,0.5)';
+        ctx.fillRect(cx - 150, y + 50 + dy, 120, 1); ctx.fillRect(cx + 30, y + 50 + dy, 120, 1);
+        var gx1 = cx - 26, gx2 = cx + 26, gy = y + 50 + dy;
+        ctx.fillStyle = '#00E5FF';
+        ctx.beginPath(); ctx.moveTo(cx, gy - 6); ctx.lineTo(cx + 6, gy); ctx.lineTo(cx, gy + 6); ctx.lineTo(cx - 6, gy); ctx.closePath(); ctx.fill();
+        ctx.fillRect(gx1 - 8, gy - 1, 6, 3); ctx.fillRect(gx2 + 2, gy - 1, 6, 3);
+        ctx.textBaseline = 'alphabetic';
+    },
+    renderHUD: function (ctx) {
+        var w = Game.Config.canvas.width, d = Game.Save.getData(), p = Game.Player;
+        // 顶部信息面板：半透明深色圆角背景，与战场隔离，保证可读性
+        var px = 12, py = 10, pw = 240, ph = 104;
+        ctx.fillStyle = 'rgba(4,8,14,0.55)';
+        Game.U.rr(ctx, px, py, pw, ph, 10); ctx.fill();
+        ctx.strokeStyle = 'rgba(0,229,255,0.25)'; ctx.lineWidth = 1; ctx.stroke();
+        ctx.fillStyle = 'rgba(0,229,255,0.35)'; Game.U.rr(ctx, px + 8, py + 8, 3, ph - 16, 2); ctx.fill();
+        ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+        // 生命（白色高亮 + 菱形格）
+        ctx.fillStyle = '#FFFFFF'; ctx.font = 'bold 15px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif';
+        ctx.fillText('生命', px + 18, py + 20);
+        for (var i = 0; i < p.maxHp; i++) {
+            var x = px + 66 + i * 22, y = py + 20, c = i < p.hp ? '#00E5FF' : 'rgba(255,255,255,0.14)';
+            ctx.fillStyle = c; ctx.beginPath(); ctx.moveTo(x, y - 8); ctx.lineTo(x + 8, y); ctx.lineTo(x, y + 8); ctx.lineTo(x - 8, y); ctx.closePath(); ctx.fill();
+        }
+        // 金币（亮黄）+ 得分（白色），间距拉开
+        ctx.font = '700 15px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif';
+        ctx.fillStyle = '#FFD700'; ctx.fillText('金币 ' + d.gold, px + 18, py + 50);
+        ctx.fillStyle = '#FFFFFF'; ctx.fillText('得分 ' + Game.Run.score, px + 18, py + 78);
+        // 护盾徽章（若有）
+        if (p.shieldTimer > 0) {
+            var sw = 74;
+            ctx.fillStyle = 'rgba(255,215,0,0.16)'; Game.U.rr(ctx, px + pw - sw - 12, py + 8, sw, 26, 13); ctx.fill();
+            ctx.strokeStyle = 'rgba(255,215,0,0.5)'; ctx.lineWidth = 1; ctx.stroke();
+            ctx.fillStyle = '#FFE58A'; ctx.textAlign = 'center'; ctx.font = '700 13px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif';
+            ctx.fillText('护盾 ' + p.shieldTimer.toFixed(0) + 's', px + pw - sw / 2 - 12, py + 21);
+            ctx.textAlign = 'left';
+        }
+        // 右上角关卡/波次
+        ctx.textBaseline = 'alphabetic';
+        ctx.textAlign = 'right'; ctx.fillStyle = '#C8F7FF';
+        var lvl = Game.Level.get();
+        var title = Game.Level.mode === 'endless' ? '无尽模式  第 ' + Game.Wave.wave + ' 波' : '第 ' + (Game.Level.index + 1) + ' 关 · ' + lvl.name + '  波次 ' + Game.Wave.wave;
+        ctx.fillText(title, w - 72, 30);
+        ctx.fillStyle = Game.Config.difficulties[Game.Level.difficulty].label === '专家' ? '#FF3B5C' : '#C8F7FF';
+        ctx.fillText(Game.Config.difficulties[Game.Level.difficulty].label, w - 72, 48);
+        // 技能环形CD
+        this._skillIcon(ctx, 46, Game.Config.canvas.height - 46, p.pulseCd, p.pulseMax, 'Q', '#00E5FF');
+        this._skillIcon(ctx, 96, Game.Config.canvas.height - 46, p.empCd, p.empMax, 'E', '#B24BFF');
+        // 武器轮盘
+        this.renderWeaponWheel(ctx);
+    },
+    _skillIcon: function (ctx, x, y, cd, max, key, color) {
+        var r = 20, t = max > 0 ? (1 - cd / max) : 1;
+        ctx.strokeStyle = 'rgba(255,255,255,0.15)'; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
+        if (t > 0) { ctx.strokeStyle = color; ctx.beginPath(); ctx.arc(x, y, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * t); ctx.stroke(); }
+        ctx.fillStyle = cd > 0 ? 'rgba(255,255,255,0.5)' : color; ctx.textAlign = 'center'; ctx.font = 'bold 13px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif'; ctx.fillText(key, x, y + 4);
+    },
+    renderWeaponWheel: function (ctx) {
+        var w = Game.Config.canvas.width, h = Game.Config.canvas.height, ids = ['rapid', 'shotgun', 'sniper'];
+        var x = w - 156, y = h - 56;
+        for (var i = 0; i < 3; i++) {
+            var id = ids[i], wx = x + i * 52, wcfg = Game.Config.weapons[id], cur = Game.Weapon.currentId === id;
+            ctx.fillStyle = cur ? 'rgba(0,229,255,0.25)' : 'rgba(255,255,255,0.05)';
+            Game.U.rr(ctx, wx, y, 48, 48, 6); ctx.fill();
+            ctx.strokeStyle = cur ? '#00E5FF' : 'rgba(255,255,255,0.3)'; ctx.lineWidth = cur ? 2 : 1; ctx.stroke();
+            ctx.fillStyle = cur ? '#00E5FF' : '#C8F7FF'; ctx.font = 'bold 16px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif';
+            ctx.textAlign = 'center'; ctx.fillText(i + 1 + '', wx + 24, y + 20);
+            ctx.fillStyle = 'rgba(200,247,255,0.8)'; ctx.font = '10px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif';
+            ctx.fillText(wcfg.ammo > 0 ? Game.Weapon.ammo[id] + '' : '∞', wx + 24, y + 36);
+        }
+        ctx.textAlign = 'left';
+    },
+    renderMinimap: function (ctx) {
+        var cx = Game.Config.canvas.width - 60, cy = 88, R = 42, mw = Game.Config.canvas.width, mh = Game.Config.canvas.height;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(0,229,255,0.4)'; ctx.fillStyle = 'rgba(5,10,20,0.7)';
+        ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        var sx = function (x) { return cx + (x / mw - 0.5) * 2 * R; }, sy = function (y) { return cy + (y / mh - 0.5) * 2 * R; };
+        ctx.fillStyle = '#00E5FF'; ctx.beginPath(); ctx.arc(sx(Game.Map.base.x), sy(Game.Map.base.y), 3, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#7CFC00'; ctx.beginPath(); ctx.arc(sx(Game.Player.x), sy(Game.Player.y), 3, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#FF3B5C';
+        for (var i = 0; i < Game.Enemy.enemies.length; i++) { var e = Game.Enemy.enemies[i]; ctx.fillRect(sx(e.x) - 1, sy(e.y) - 1, 2, 2); }
+        if (Game.Boss.boss) { ctx.fillStyle = '#C900FF'; ctx.fillRect(sx(Game.Boss.boss.x) - 2, sy(Game.Boss.boss.y) - 2, 4, 4); }
+        ctx.restore();
+    },
+    renderBanner: function (ctx) {
+        if (this.banner.timer <= 0) return;
+        var t = 1.6 - this.banner.timer, a = t < 0.2 ? t / 0.2 : (this.banner.timer < 0.4 ? this.banner.timer / 0.4 : 1);
+        ctx.globalAlpha = a; ctx.textAlign = 'center'; ctx.shadowColor = this.banner.color; ctx.shadowBlur = 18;
+        ctx.fillStyle = this.banner.color; ctx.font = 'bold 34px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif';
+        ctx.fillText(this.banner.text, Game.Config.canvas.width / 2, Game.Config.canvas.height / 2 - 20);
+        ctx.shadowBlur = 0; ctx.globalAlpha = 1;
+    },
+    renderTransition: function (ctx) {
+        if (!this.transition) return;
+        var tr = this.transition, a = Math.min(1, Math.abs(Math.sin(tr.timer / tr.duration * Math.PI)));
+        if (tr.type === 'boss') { ctx.fillStyle = 'rgba(255,0,60,' + (a * 0.25) + ')'; ctx.fillRect(0, 0, Game.Config.canvas.width, Game.Config.canvas.height); return; }
+        ctx.fillStyle = 'rgba(200,247,255,' + (a * 0.6) + ')'; ctx.fillRect(0, 0, Game.Config.canvas.width, Game.Config.canvas.height);
+    },
+    renderCrosshair: function (ctx) {
+        var m = Game.Input.mouse, x = m.x, y = m.y;
+        ctx.strokeStyle = 'rgba(0,229,255,0.8)'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.arc(x, y, 8, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(x - 14, y); ctx.lineTo(x - 4, y); ctx.moveTo(x + 4, y); ctx.lineTo(x + 14, y); ctx.moveTo(x, y - 14); ctx.lineTo(x, y - 4); ctx.moveTo(x, y + 4); ctx.lineTo(x, y + 14); ctx.stroke();
+    }
+};
+
+/* ========================= State 状态机 ========================= */
+Game.State = {
+    handlers: {}, current: 'BOOT', _prev: null,
+    register: function (name, h) { this.handlers[name] = h; },
+    setState: function (name) {
+        var h = this.handlers[this.current]; if (h && h.exit) h.exit();
+        this._prev = this.current; this.current = name;
+        var nh = this.handlers[name]; if (nh && nh.enter) nh.enter();
+    },
+    update: function (dt) { var h = this.handlers[this.current]; if (h && h.update) h.update(dt); },
+    render: function (ctx) { var h = this.handlers[this.current]; if (h && h.render) { ctx.save(); h.render(ctx); ctx.restore(); } }
+};
+
+/* ========================= States ========================= */
+Game.State.register('BOOT', {
+    enter: function () { this.t = 0.8; },
+    update: function (dt) { this.t -= dt; if (this.t <= 0) Game.State.setState('MENU'); },
+    render: function (ctx) { Game.UI.renderMenuBg(ctx); ctx.textAlign = 'center'; ctx.fillStyle = '#00E5FF'; ctx.font = 'bold 20px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif'; ctx.fillText('载入中...', Game.Config.canvas.width / 2, Game.Config.canvas.height / 2); }
+});
+
+Game.State.register('MENU', {
+    enter: function () { var s = Game.Save.getData().settings; if (s.music) Game.Audio.startMusic(); },
+    exit: function () { Game.Audio.stopMusic(); },
+    update: function (dt) { if (Game.Input.mouse.justDown) Game.UI.click(); },
+    render: function (ctx) {
+        Game.UI._reset(); Game.UI.renderMenuBg(ctx); Game.UI.title(ctx, 132);
+        var w = Game.Config.canvas.width, d = Game.Save.getData();
+        var X = w / 2 - 130, bw = 260, bh = 42;
+        var by = 240, bgap = 47;
+        Game.UI.btn(X, by, bw, bh, '开始战役', function () { Game.State.setState('LEVEL_SELECT'); }, { icon: 'flag', iconColor: '#00E5FF' });
+        var endlessLocked = d.progress < 9;
+        Game.UI.btn(X, by + bgap, bw, bh, endlessLocked ? '无尽模式（未解锁）' : '无尽模式', function () { if (!endlessLocked) { Game.Level._endlessRequest = true; Game.State.setState('LEVEL_SELECT'); } }, endlessLocked ? { icon: 'endless', disabled: true } : { icon: 'endless', iconColor: '#FF9E5C' });
+        Game.UI.btn(X, by + bgap * 2, bw, bh, '排行榜', function () { Game.State.setState('LEADERBOARD'); }, { icon: 'rank', iconColor: '#7CFF7C' });
+        Game.UI.btn(X, by + bgap * 3, bw, bh, '成就', function () { Game.State.setState('ACHIEVEMENTS'); }, { icon: 'trophy', iconColor: '#FFD700' });
+        Game.UI.btn(X, by + bgap * 4, bw, bh, '设置', function () { Game.State.setState('SETTINGS'); }, { icon: 'gear', iconColor: '#C77BFF' });
+        Game.UI.btn(X, by + bgap * 5, bw, bh, '游戏规则', function () { Game.State.setState('HELP'); }, { icon: 'help', iconColor: '#7DDFFF' });
+        // 底部玩家信息条
+        var infoY = 528;
+        ctx.fillStyle = 'rgba(255,255,255,0.04)'; Game.U.rr(ctx, X, infoY, bw, 30, 8); ctx.fill();
+        ctx.strokeStyle = 'rgba(0,229,255,0.25)'; ctx.lineWidth = 1; ctx.stroke();
+        Game.UI._icon(ctx, 'coin', X + 30 + 14, infoY + 15, 10, '#FFD700');
+        ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#FFD700'; ctx.font = '700 13px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+        ctx.fillText(String(d.gold), X + 56, infoY + 15);
+        Game.UI._icon(ctx, 'flag', X + 30 + 96, infoY + 15, 10, '#00E5FF');
+        ctx.fillStyle = '#C8F7FF'; ctx.fillText('战役进度 ' + Math.min(8, d.progress - 1) + '/8', X + 136, infoY + 15);
+        ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+        ctx.fillStyle = 'rgba(200,247,255,0.45)'; ctx.font = '600 12px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+        ctx.fillText('WASD 移动 · 鼠标瞄准射击 · 1/2/3 切换武器 · Q 脉冲 · E EMP', w / 2, 588);
+    }
+});
+
+Game.State.register('HELP', {
+    enter: function () {},
+    update: function (dt) { if (Game.Input.mouse.justDown) Game.UI.click(); if (Game.Input.justPressed('Escape')) Game.State.setState('MENU'); },
+    render: function (ctx) {
+        Game.UI._reset(); Game.UI.renderMenuBg(ctx); var w = Game.Config.canvas.width;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#00E5FF'; ctx.font = 'bold 30px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif'; ctx.fillText('游戏规则', w / 2, 38);
+        ctx.fillStyle = 'rgba(200,247,255,0.55)'; ctx.font = '600 12px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif'; ctx.fillText('H O W   T O   P L A Y', w / 2, 58);
+        Game.UI.btn(40, 22, 120, 40, '返回', function () { Game.State.setState('MENU'); }, { icon: 'back', iconColor: '#00E5FF' });
+
+        function block(x, y, title, color, lines) {
+            ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+            ctx.fillStyle = color; ctx.fillRect(x, y, 4, 22);
+            ctx.fillStyle = '#EAFBFF'; ctx.font = '700 18px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+            ctx.fillText(title, x + 16, y + 11);
+            ctx.fillStyle = 'rgba(200,247,255,0.92)'; ctx.font = '600 15px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+            for (var i = 0; i < lines.length; i++) ctx.fillText(lines[i], x + 2, y + 40 + i * 26);
+        }
+
+        block(60, 96, '操作方式', '#00E5FF', [
+            'WASD —— 移动',
+            '鼠标 —— 瞄准 · 左键射击',
+            '1 / 2 / 3 —— 切换武器',
+            'Q —— 脉冲冲击（大范围击退）',
+            'E —— EMP 电磁冻结',
+            'Esc —— 暂停 / 继续'
+        ]);
+        block(60, 282, '成长与商店', '#FFD700', [
+            '击杀掉落金币与补给箱',
+            '补给箱种类：回血 · 弹药 · 护盾',
+            '每关结束三选一肉鸽强化',
+            '军械商店金币永久升级（生命 / 伤害 / 移速 / 武器）'
+        ]);
+        block(60, 420, '胜利目标', '#7CFF7C', [
+            '守住己方基地，消灭全部敌人波次',
+            '基地被摧毁 或 自己阵亡 = 失败',
+            '满血与快速通关可获得更高星级'
+        ]);
+
+        block(500, 96, '武器与克制', '#FFB65C', [
+            '速射炮 (1) —— 高射速 · 克轻甲',
+            '霰弹炮 (2) —— 6 发散射 · 轻甲 ×1.25',
+            '狙击炮 (3) —— 高伤穿透 · 重甲 ×1.5',
+            '敌人护甲：无甲 / 轻甲 / 重甲',
+            '用对武器，伤害更高'
+        ]);
+        block(500, 262, '敌人类型', '#FF3B5C', [
+            '侦察兵（红）速度快 · 冲脸',
+            '突击兵（橙）轻甲 · 三连发',
+            '重装兵（灰）重甲 · 散射弹',
+            '自爆兵（黄）近身自爆',
+            'BOSS 三阶段变换弹幕，注意走位'
+        ]);
+        block(500, 420, 'BOSS 机制', '#C77BFF', [
+            '阶段一：扇形弹 / 狙击 / 冲锋',
+            '阶段二：环形弹 / 召唤 / 追踪弹',
+            '阶段三：螺旋弹 / 网格弹 / 狂暴'
+        ]);
+        ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+        ctx.fillStyle = 'rgba(200,247,255,0.5)'; ctx.font = '600 13px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+        ctx.fillText('连杀会播报并额外加分 · 关卡成绩按星级记录最佳纪录', w / 2, 588);
+    }
+});
+
+Game.State.register('LEVEL_SELECT', {
+    enter: function () {
+        this._lvCards = null;
+        if (Game.Level._endlessRequest) { Game.Level._endlessRequest = false; this.endless = true; this.stage = 'difficulty'; this.selected = 0; }
+        else { this.stage = 'level'; this.endless = false; this.selected = 0; }
+    },
+    update: function (dt) {
+        if (Game.Input.mouse.justDown) {
+            if (this.stage === 'level' && this._lvCards) {
+                var mx = Game.Input.mouse.x, my = Game.Input.mouse.y;
+                for (var i = 0; i < this._lvCards.length; i++) {
+                    var cc = this._lvCards[i];
+                    if (!cc.locked && mx >= cc.x && mx <= cc.x + cc.w && my >= cc.y && my <= cc.y + cc.h) { Game.UI.feedback(mx, my); this.selected = cc.idx; this.stage = 'difficulty'; this._lvCards = null; return; }
+                }
+            }
+            Game.UI.click();
+        }
+    },
+    render: function (ctx) {
+        Game.UI._reset(); Game.UI.renderMenuBg(ctx); var w = Game.Config.canvas.width, d = Game.Save.getData();
+        if (this.stage === 'level') {
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.fillStyle = '#00E5FF'; ctx.font = 'bold 30px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif'; ctx.fillText('选择关卡', w / 2, 44);
+            ctx.fillStyle = 'rgba(200,247,255,0.55)'; ctx.font = '600 12px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif'; ctx.fillText('S E L E C T   S T A G E', w / 2, 66);
+            // 顶部分隔装饰线
+            ctx.strokeStyle = 'rgba(0,229,255,0.35)'; ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.moveTo(w / 2 - 150, 80); ctx.lineTo(w / 2 - 24, 80); ctx.moveTo(w / 2 + 24, 80); ctx.lineTo(w / 2 + 150, 80); ctx.stroke();
+            ctx.fillStyle = '#00E5FF'; ctx.beginPath(); ctx.moveTo(w / 2, 74); ctx.lineTo(w / 2 + 8, 80); ctx.lineTo(w / 2, 86); ctx.lineTo(w / 2 - 8, 80); ctx.closePath(); ctx.fill();
+            var enName = { scout: '侦察', assault: '突击', heavy: '重装', suicide: '自爆' };
+            var i, c, x, y, cx0 = 126, cy0 = 100, cw = 168, chh = 112, gx = 12, gy = 14;
+            var mx = Game.Input.mouse.x, my = Game.Input.mouse.y; this._lvCards = [];
+            for (i = 0; i < 8; i++) {
+                c = i % 4; x = cx0 + c * (cw + gx); y = cy0 + Math.floor(i / 4) * (chh + gy);
+                var locked = (i + 1) > d.progress, lvl = Game.Config.levels[i], st = d.best ? (d.best[i] || 0) : 0;
+                var hover = !locked && mx >= x && mx <= x + cw && my >= y && my <= y + chh;
+                ctx.fillStyle = locked ? 'rgba(255,255,255,0.03)' : (hover ? 'rgba(0,229,255,0.18)' : 'rgba(0,229,255,0.06)');
+                Game.U.rr(ctx, x, y, cw, chh, 9); ctx.fill();
+                ctx.strokeStyle = locked ? 'rgba(255,255,255,0.14)' : (hover ? '#00E5FF' : 'rgba(0,229,255,0.35)');
+                ctx.lineWidth = hover ? 1.8 : 1; ctx.stroke();
+                // 顶部序号 + 状态
+                ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+                ctx.fillStyle = locked ? 'rgba(200,247,255,0.3)' : '#00E5FF'; ctx.font = '700 13px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+                ctx.fillText('NO.' + (i < 9 ? '0' : '') + (i + 1), x + 13, y + 20);
+                if (lvl.boss) {
+                    ctx.textAlign = 'right'; ctx.fillStyle = locked ? 'rgba(255,59,92,0.35)' : '#FF3B5C';
+                    ctx.font = '700 10px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+                    ctx.fillText('★ BOSS', x + cw - 13, y + 20);
+                }
+                // 关卡名
+                ctx.textAlign = 'center';
+                ctx.fillStyle = locked ? 'rgba(200,247,255,0.4)' : '#EAFBFF'; ctx.font = '700 18px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+                ctx.fillText(lvl.name, x + cw / 2, y + 48);
+                // 敌人构成
+                var enemyHint = lvl.enemies.map(function (e2) { return enName[e2] || e2; }).join('·');
+                ctx.fillStyle = locked ? 'rgba(200,247,255,0.28)' : 'rgba(200,247,255,0.6)';
+                ctx.font = '600 11px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+                ctx.fillText('敌人 ' + enemyHint, x + cw / 2, y + 72);
+                if (locked) {
+                    Game.UI._icon(ctx, 'lock', x + cw / 2, y + 90, 13, '#9FB4C8');
+                } else {
+                    Game.UI._stars(ctx, x + cw / 2, y + 92, st);
+                }
+                this._lvCards.push({ x: x, y: y, w: cw, h: chh, idx: i, locked: locked });
+            }
+            ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+            var endlessOk = d.progress >= 9;
+            Game.UI.btn(w / 2 - 250, 356, 240, 44, endlessOk ? '无尽模式' : '无尽模式（未解锁）', function () { if (endlessOk) { this.endless = true; this.stage = 'difficulty'; } }.bind(this), endlessOk ? { icon: 'endless', iconColor: '#FF9E5C' } : { icon: 'endless', disabled: true });
+            Game.UI.btn(w / 2 + 10, 356, 240, 44, '返回主菜单', function () { Game.State.setState('MENU'); }, { icon: 'back', iconColor: '#00E5FF' });
+        } else {
+            var diffs = ['normal', 'hard', 'expert'], names = ['普通', '困难', '专家'], descs = ['敌人 ×1.0 · 金币 ×1.0', '敌人 ×1.3 · 金币 ×1.5', '敌人 ×1.6 · 金币 ×2.0'];
+            var dIcons = ['rapid', 'shotgun', 'skull'], dColors = ['#7CFF7C', '#FFB65C', '#FF3B5C'];
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.fillStyle = '#00E5FF'; ctx.font = 'bold 30px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+            ctx.fillText(this.endless ? '无尽模式' : Game.Config.levels[this.selected].name, w / 2, 84);
+            ctx.fillStyle = 'rgba(200,247,255,0.6)'; ctx.font = '600 14px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+            ctx.fillText('选择难度', w / 2, 112);
+            ctx.strokeStyle = 'rgba(0,229,255,0.35)'; ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.moveTo(w / 2 - 150, 130); ctx.lineTo(w / 2 - 24, 130); ctx.moveTo(w / 2 + 24, 130); ctx.lineTo(w / 2 + 150, 130); ctx.stroke();
+            ctx.fillStyle = '#00E5FF'; ctx.beginPath(); ctx.moveTo(w / 2, 124); ctx.lineTo(w / 2 + 8, 130); ctx.lineTo(w / 2, 136); ctx.lineTo(w / 2 - 8, 130); ctx.closePath(); ctx.fill();
+            for (var k = 0; k < 3; k++) {
+                Game.UI.btn(w / 2 - 130, 158 + k * 84, 260, 62, names[k] + '\n' + descs[k], function (diff) {
+                    var mode = this.endless ? 'endless' : 'campaign';
+                    Game.newRun(mode, this.selected, diff);
+                    Game.State.setState('SHOP');
+                }.bind(this, diffs[k]), { font: 15, icon: dIcons[k], iconColor: dColors[k], color: k === 2 ? '#FF8FA3' : undefined });
+            }
+            Game.UI.btn(w / 2 - 130, 430, 260, 44, '返回', function () { this.stage = 'level'; this.endless = false; }.bind(this), { icon: 'back', iconColor: '#00E5FF' });
+            ctx.textBaseline = 'alphabetic';
+        }
+    }
+});
+
+Game.State.register('SHOP', {
+    enter: function () {},
+    update: function (dt) { if (Game.Input.mouse.justDown) Game.UI.click(); },
+    render: function (ctx) {
+        Game.UI._reset(); Game.UI.renderMenuBg(ctx); var w = Game.Config.canvas.width, d = Game.Save.getData();
+        var ups = Game.Config.economy.upgrades, ids = Object.keys(ups);
+        var cons = Game.Config.economy.consumables, cids = Object.keys(cons);
+        var uIcon = { hp: 'heart', damage: 'damage', speed: 'speed', rapid: 'rapid', shotgun: 'shotgun', sniper: 'sniper' };
+        var uColor = { hp: '#7CFC00', damage: '#FF7A5A', speed: '#FFD700', rapid: '#7DF9FF', shotgun: '#FFB65C', sniper: '#C77BFF' };
+        var cIcon = { shield: 'shield', ammo: 'ammo', bomb: 'bomb' };
+        var cColor = { shield: '#00E5FF', ammo: '#FFB65C', bomb: '#FF3B5C' };
+
+        // 头图
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#FFD700'; ctx.font = 'bold 30px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+        ctx.fillText('军械商店', w / 2, 40);
+        ctx.fillStyle = 'rgba(200,247,255,0.55)'; ctx.font = '600 12px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+        ctx.fillText('A R M O R Y', w / 2, 60);
+        // 金币胶囊
+        var goldPillW = 140, goldX = w - 40 - goldPillW, goldY = 34;
+        ctx.fillStyle = 'rgba(0,10,24,0.6)'; Game.U.rr(ctx, goldX, goldY, goldPillW, 36, 18); ctx.fill();
+        ctx.strokeStyle = 'rgba(255,215,0,0.5)'; ctx.lineWidth = 1; ctx.stroke();
+        Game.UI._icon(ctx, 'coin', goldX + 22, goldY + 18, 12, '#FFD700');
+        ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#FFD700'; ctx.font = '700 16px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+        ctx.fillText(String(d.gold), goldX + 42, goldY + 18);
+
+        var rowW = 400, rh = 60, xa = 60, xb = 500;
+        function sectionTitle(y, text) {
+            ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+            ctx.fillStyle = '#00E5FF'; ctx.fillRect(xa, y - 6, 3, 18);
+            ctx.fillStyle = '#C8F7FF'; ctx.font = '700 15px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+            ctx.fillText(text, xa + 14, y + 3);
+        }
+        function shopRow(x, y, icon, icColor, name, lvlText, price, offLabel, onBuy, disabled) {
+            ctx.fillStyle = disabled ? 'rgba(255,255,255,0.03)' : 'rgba(0,10,24,0.55)';
+            Game.U.rr(ctx, x, y, rowW, rh, 8); ctx.fill();
+            ctx.strokeStyle = disabled ? 'rgba(140,150,165,0.25)' : 'rgba(0,229,255,0.28)'; ctx.lineWidth = 1; ctx.stroke();
+            // 图标底
+            ctx.fillStyle = 'rgba(0,229,255,0.08)'; Game.U.rr(ctx, x + 9, y + 9, rh - 18, rh - 18, 6); ctx.fill();
+            ctx.strokeStyle = disabled ? 'rgba(140,150,165,0.3)' : 'rgba(0,229,255,0.35)'; ctx.strokeRect(x + 9, y + 9, rh - 18, rh - 18);
+            Game.UI._icon(ctx, icon, x + 9 + (rh - 18) / 2, y + rh / 2, Math.min(16, (rh - 18) / 2 * 0.9), disabled ? '#8A97A8' : icColor);
+            // 名称 + 等级
+            ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+            ctx.fillStyle = disabled ? '#8A97A8' : '#EAFBFF'; ctx.font = '700 16px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+            ctx.fillText(name, x + 58, y + 21);
+            ctx.fillStyle = disabled ? '#667887' : 'rgba(200,247,255,0.65)'; ctx.font = '600 12px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+            ctx.fillText(lvlText, x + 58, y + 43);
+            // 右侧购买按钮
+            var bw = 104, bx = x + rowW - bw - 12, by = y + 15;
+            Game.UI.btn(bx, by, bw, rh - 30, disabled ? offLabel : price, onBuy, disabled ? { disabled: true, font: 13 } : { font: 13, icon: 'coin', iconColor: '#FFD700', iconSize: 12 });
+        }
+
+        sectionTitle(128, '永久强化');
+        for (var i = 0; i < ids.length; i++) {
+            var id = ids[i], u = ups[id], lvl = d.upgrades[id] || 0, cost = Game.Shop.getCost(id);
+            var x = (i % 2 === 0) ? xa : xb, y = 148 + Math.floor(i / 2) * (rh + 10);
+            shopRow(x, y, uIcon[id], uColor[id], u.name, 'Lv.' + lvl + ' / ' + u.max, cost, '已满', function (iid) { Game.Shop.buy(iid); }.bind(this, id), lvl >= u.max);
+        }
+        sectionTitle(148 + 3 * (rh + 10), '战前补给（单局有效）');
+        for (var j = 0; j < cids.length; j++) {
+            var cid = cids[j], c = cons[cid], bought = Game.Shop.bought[cid];
+            var cx = (j % 2 === 0) ? xa : xb, cy2 = 168 + 3 * (rh + 10) + Math.floor(j / 2) * (rh + 10);
+            shopRow(cx, cy2, cIcon[cid], cColor[cid], c.name, '消耗品 · 仅本局', c.cost, '已购买', function (ccid) { Game.Shop.buyConsumable(ccid); }.bind(this, cid), !!bought);
+        }
+        var footY = 556;
+        Game.UI.btn(w / 2 - 250, footY, 240, 46, '开始战斗', function () { Game.startBattle(); }, { font: 18, icon: 'play', iconColor: '#7CFC00' });
+        Game.UI.btn(w / 2 + 10, footY, 240, 46, '返回选关', function () { Game.State.setState('LEVEL_SELECT'); }, { icon: 'back', iconColor: '#00E5FF' });
+        ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    }
+});
+
+Game.State.register('PLAYING', {
+    enter: function () { this.paused = false; },
+    update: function (dt) {
+        if (Game.shake > 0) Game.shake = Math.max(0, Game.shake - 40 * dt);
+        if (Game.Input.justPressed('Escape') || Game.Input.justPressed('p') || Game.Input.justPressed('P')) { Game.State.setState('PAUSE'); return; }
+        Game.Run.time += dt;
+        Game.UI.update(dt); Game.Combo.update(dt);
+        Game.Wave.update(dt); Game.Enemy.update(dt); Game.Boss.update(dt); Game.Player.update(dt);
+        Game.Bullet.update(dt); Game.Bullet.collideWalls(Game.Map); Game.Combat.update();
+        Game.Item.update(dt); Game.Particle.update(dt);
+        if (Game.baseDestroyed || !Game.Player.alive) { Game.State.setState('GAMEOVER'); return; }
+        if (Game.Level.mode === 'campaign' && Game.Wave.complete) { Game.onLevelComplete(); return; }
+    },
+    render: function (ctx) {
+        var sx = 0, sy = 0;
+        if (Game.shake > 0.3) { sx = Game.U.rand(-Game.shake, Game.shake); sy = Game.U.rand(-Game.shake, Game.shake); }
+        ctx.save(); ctx.translate(sx, sy);
+        Game.Particle.render(ctx, function (p) { return p.ground; }); // 地面拖尾/烟尘（最底层，方块始终在上）
+        Game.Map.render(ctx); Game.Item.render(ctx); Game.Enemy.render(ctx); Game.Boss.render(ctx);
+        Game.Player.render(ctx); Game.Bullet.render(ctx); Game.Particle.render(ctx, function (p) { return !p.ground; });
+        ctx.restore();
+        Game.UI.renderHUD(ctx); Game.UI.renderMinimap(ctx); Game.UI.renderBanner(ctx); Game.UI.renderTransition(ctx);
+        if (Game.Save.getData().settings.crosshair !== false) Game.UI.renderCrosshair(ctx);
+        if (Game.UI.flash > 0) { ctx.fillStyle = 'rgba(255,255,255,' + Math.min(1, Game.UI.flash) + ')'; ctx.fillRect(0, 0, Game.Config.canvas.width, Game.Config.canvas.height); }
+        if (Game.UI.dmg > 0) {
+            var rd = Math.min(1, Game.UI.dmg * 2);
+            var rg = ctx.createRadialGradient(Game.Config.canvas.width / 2, Game.Config.canvas.height / 2, 120, Game.Config.canvas.width / 2, Game.Config.canvas.height / 2, Game.Config.canvas.width * 0.7);
+            rg.addColorStop(0, 'rgba(255,0,60,0)'); rg.addColorStop(1, 'rgba(255,0,60,' + (0.4 * rd) + ')');
+            ctx.fillStyle = rg; ctx.fillRect(0, 0, Game.Config.canvas.width, Game.Config.canvas.height);
+        }
+    }
+});
+
+Game.State.register('PAUSE', {
+    enter: function () {},
+    update: function (dt) { if (Game.Input.mouse.justDown) Game.UI.click(); if (Game.Input.justPressed('Escape') || Game.Input.justPressed('p') || Game.Input.justPressed('P')) Game.State.setState('PLAYING'); },
+    render: function (ctx) {
+        Game.UI._reset(); Game.UI.renderMenuBg(ctx); var w = Game.Config.canvas.width;
+        ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, w, Game.Config.canvas.height);
+        ctx.textAlign = 'center'; ctx.fillStyle = '#00E5FF'; ctx.font = 'bold 34px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif'; ctx.fillText('已暂停', w / 2, 200);
+        Game.UI.btn(w / 2 - 110, 280, 220, 44, '继续游戏', function () { Game.State.setState('PLAYING'); });
+        Game.UI.btn(w / 2 - 110, 336, 220, 44, '返回主菜单', function () { Game.State.setState('MENU'); });
+    }
+});
+
+Game.State.register('LEVEL_COMPLETE', {
+    enter: function () { Game.Card.roll(); Game.UI.flash = 0; this._cards = []; this._cardChosen = false; },
+    update: function (dt) {
+        Game.UI.update(dt);
+        if (Game.Input.mouse.justDown) {
+            var mx = Game.Input.mouse.x, my = Game.Input.mouse.y;
+            for (var i = 0; i < this._cards.length; i++) { var c = this._cards[i]; if (mx >= c.x && mx <= c.x + c.w && my >= c.y && my <= c.y + c.h) { Game.Card.apply(c.id); this._cardChosen = true; break; } }
+            if (!this._cardChosen) Game.UI.click();
+            if (this._cardChosen) this._afterPick();
+        }
+    },
+    _afterPick: function () {
+        var idx = Game.Level.index, d = Game.Save.getData();
+        if (Game.Level.mode === 'campaign') {
+            var isFinal = idx >= 7;
+            if (isFinal) { Game.Leaderboard.add({ mode: '战役通关', level: 8, difficulty: Game.Level.difficulty, score: Game.Run.score + 2000, kills: Game.Run.kills, time: Math.round(Game.Run.time) }); Game.State.setState('MENU'); }
+            else { Game.Level.start(idx + 1, Game.Level.difficulty, 'campaign'); Game.Shop.resetBought(); Game.State.setState('SHOP'); }
+        }
+    },
+    render: function (ctx) {
+        Game.UI._reset(); Game.UI.renderMenuBg(ctx); var w = Game.Config.canvas.width, d = Game.Save.getData();
+        var idx = Game.Level.index, stars = d.best ? (d.best[idx] || 0) : 0;
+        ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(0, 0, w, Game.Config.canvas.height);
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#00E5FF'; ctx.font = 'bold 34px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif'; ctx.fillText('关卡完成!', w / 2, 88);
+        Game.UI._stars(ctx, w / 2, 128, stars);
+        ctx.fillStyle = '#C8F7FF'; ctx.font = '600 15px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+        ctx.fillText('得分 ' + Game.Run.score + '   击杀 ' + Game.Run.kills + '   金币 +' + Game.Economy.runGold, w / 2, 158);
+        ctx.fillStyle = '#00E5FF'; ctx.font = '700 16px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif';
+        ctx.fillText('选择一项强化', w / 2, 182);
+        this._cards = [];
+        var n = Game.Card.choices.length;
+        for (var i = 0; i < n; i++) {
+            var cd = Game.Card.choices[i], x = w / 2 - n * 105 + i * 210, y = 208;
+            this._cards.push({ x: x, y: y, w: 190, h: 150, id: cd.id });
+            ctx.fillStyle = 'rgba(0,229,255,0.08)'; Game.U.rr(ctx, x, y, 190, 150, 8); ctx.fill();
+            ctx.strokeStyle = 'rgba(0,229,255,0.5)'; ctx.lineWidth = 1; ctx.stroke();
+            ctx.fillStyle = '#00E5FF'; ctx.font = 'bold 20px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif'; ctx.fillText(cd.name, x + 95, y + 40);
+            ctx.fillStyle = '#C8F7FF'; ctx.font = '13px "Rajdhani", "Orbitron", "Microsoft YaHei", sans-serif'; ctx.fillText(cd.desc + '  (' + (Game.Card.buffs[cd.id] || 0) + '/' + cd.max + ')', x + 95, y + 80);
+            ctx.fillText('点击选择', x + 95, y + 115);
+        }
+        ctx.textBaseline = 'alphabetic';
+    }
+});
+
+Game.State.register('GAMEOVER', {
+    enter: function () {
+        var endless = Game.Level.mode === 'endless';
+        Game.Leaderboard.add({
+            mode: endless ? '无尽模式' : '战役',
+            level: endless ? Game.Wave.wave : (Game.Level.index + 1),
+            difficulty: Game.Level.difficulty,
+            score: Game.Run.score, kills: Game.Run.kills, time: Math.round(Game.Run.time)
+        });
+    },
+    update: function (dt) { if (Game.Input.mouse.justDown) Game.UI.click(); },
+    render: function (ctx) {
+        Game.UI._reset(); Game.UI.renderMenuBg(ctx); var w = Game.Config.canvas.width;
+        ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(0, 0, w, Game.Config.canvas.height);
+        ctx.textAlign = 'center'; ctx.fillStyle = '#FF3B5C'; ctx.font = 'bold 40px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif'; ctx.fillText('游戏结束', w / 2, 140);
+        ctx.fillStyle = '#C8F7FF'; ctx.font = '16px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif';
+        ctx.fillText('得分 ' + Game.Run.score + '   击杀 ' + Game.Run.kills + '   波次 ' + Game.Wave.wave, w / 2, 190);
+        ctx.fillText('金币 +' + Game.Economy.runGold, w / 2, 215);
+        Game.UI.btn(w / 2 - 110, 270, 220, 44, '重试', function () { Game.startBattle(); });
+        Game.UI.btn(w / 2 - 110, 326, 220, 44, '返回主菜单', function () { Game.State.setState('MENU'); });
+    }
+});
+
+Game.State.register('ACHIEVEMENTS', {
+    enter: function () {},
+    update: function (dt) { if (Game.Input.mouse.justDown) Game.UI.click(); if (Game.Input.justPressed('Escape')) Game.State.setState('MENU'); },
+    render: function (ctx) {
+        Game.UI._reset(); Game.UI.renderMenuBg(ctx); var w = Game.Config.canvas.width, d = Game.Save.getData();
+        ctx.textAlign = 'center'; ctx.fillStyle = '#00E5FF'; ctx.font = 'bold 28px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif'; ctx.fillText('成就', w / 2, 50);
+        var list = Game.Config.achievements;
+        ctx.font = '14px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif';
+        for (var i = 0; i < list.length; i++) {
+            var a = list[i], x = 130 + (i % 5) * 150, y = 100 + Math.floor(i / 5) * 150, got = !!d.achievements[a.id];
+            ctx.fillStyle = got ? 'rgba(0,229,255,0.15)' : 'rgba(255,255,255,0.04)';
+            Game.U.rr(ctx, x, y, 135, 130, 8); ctx.fill();
+            ctx.strokeStyle = got ? '#00E5FF' : 'rgba(255,255,255,0.25)'; ctx.stroke();
+            ctx.fillStyle = got ? '#FFD700' : '#C8F7FF';
+            ctx.fillText(got ? '★' : '☆', x + 67, y + 40);
+            ctx.fillText(a.name, x + 67, y + 68);
+            ctx.fillStyle = 'rgba(200,247,255,0.6)'; ctx.font = '11px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif'; ctx.fillText(a.desc, x + 67, y + 90);
+            ctx.font = '14px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif';
+        }
+        Game.UI.btn(w / 2 - 80, 400, 160, 40, '返回', function () { Game.State.setState('MENU'); });
+    }
+});
+
+Game.State.register('LEADERBOARD', {
+    enter: function () {},
+    update: function (dt) { if (Game.Input.mouse.justDown) Game.UI.click(); if (Game.Input.justPressed('Escape')) Game.State.setState('MENU'); },
+    render: function (ctx) {
+        Game.UI._reset(); Game.UI.renderMenuBg(ctx); var w = Game.Config.canvas.width, list = Game.Leaderboard.getTop();
+        ctx.textAlign = 'center'; ctx.fillStyle = '#00E5FF'; ctx.font = 'bold 28px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif'; ctx.fillText('排行榜', w / 2, 50);
+        if (list.length === 0) {
+            ctx.fillStyle = 'rgba(200,247,255,0.55)'; ctx.font = '16px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif';
+            ctx.fillText('暂无纪录', w / 2, 175);
+            ctx.fillStyle = 'rgba(200,247,255,0.4)'; ctx.font = '13px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif';
+            ctx.fillText('完成任意一局战斗后，战绩会自动记录在这里', w / 2, 205);
+        } else {
+            var hx = w / 2 - 230;
+            ctx.textAlign = 'left';
+            ctx.fillStyle = 'rgba(0,229,255,0.55)'; ctx.font = 'bold 12px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif';
+            ctx.fillText('排名', hx, 92); ctx.fillText('模式', hx + 55, 92); ctx.fillText('关卡', hx + 150, 92); ctx.fillText('得分', hx + 255, 92); ctx.fillText('击杀', hx + 360, 92);
+            ctx.strokeStyle = 'rgba(0,229,255,0.25)'; ctx.beginPath(); ctx.moveTo(hx, 102); ctx.lineTo(hx + 460, 102); ctx.stroke();
+            for (var i = 0; i < list.length; i++) {
+                var e = list[i], y = 132 + i * 32;
+                ctx.fillStyle = i === 0 ? '#FFD700' : '#C8F7FF';
+                ctx.font = 'bold 14px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif'; ctx.fillText((i + 1) + '', hx, y);
+                ctx.font = '14px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif';
+                ctx.fillText(e.mode, hx + 55, y); ctx.fillText(e.level + '', hx + 150, y); ctx.fillText(e.score + '', hx + 255, y); ctx.fillText(e.kills + '', hx + 360, y);
+            }
+        }
+        Game.UI.btn(w / 2 - 80, 470, 160, 40, '返回', function () { Game.State.setState('MENU'); });
+    }
+});
+
+Game.State.register('SETTINGS', {
+    enter: function () {},
+    update: function (dt) {
+        if (Game.UI.sliderDrag()) { Game.Config.audio.master = Game.Save.getData().settings.volume; Game.Save.save(); }
+        if (Game.Input.mouse.justDown) Game.UI.click();
+        if (Game.Input.justPressed('Escape')) Game.State.setState('MENU');
+    },
+    render: function (ctx) {
+        Game.UI._reset(); Game.UI.renderMenuBg(ctx); var w = Game.Config.canvas.width, s = Game.Save.getData().settings;
+        ctx.textAlign = 'center'; ctx.fillStyle = '#00E5FF'; ctx.font = 'bold 28px "Orbitron", "Rajdhani", "Microsoft YaHei", sans-serif'; ctx.fillText('设置', w / 2, 50);
+        Game.UI.slider(140, 140, 360, s, 'volume', 0, 1, '音量', function (v) { return Math.round(v * 100) + '%'; });
+        Game.UI.slider(140, 200, 360, s, 'sensitivity', 0.5, 1.5, '鼠标灵敏度', function (v) { return v.toFixed(2) + 'x'; });
+        Game.UI.btn(140, 260, 360, 40, '画面震动: ' + (s.shake !== false ? '开启' : '关闭'), function () { s.shake = (s.shake === false); Game.Save.save(); });
+        Game.UI.btn(140, 310, 360, 40, '准星显示: ' + (s.crosshair !== false ? '开启' : '关闭'), function () { s.crosshair = (s.crosshair === false); Game.Save.save(); });
+        Game.UI.btn(140, 360, 360, 40, '背景音乐: ' + (s.music ? '开启' : '关闭'), function () { s.music = !s.music; Game.Save.save(); if (s.music) Game.Audio.startMusic(); else Game.Audio.stopMusic(); });
+        Game.UI.btn(w / 2 - 80, 440, 160, 40, '返回', function () { Game.Save.save(); Game.State.setState('MENU'); });
+    }
+});
+
+/* ========================= Main 入口与主循环 ========================= */
+Game.time = 0; Game.shake = 0; Game.baseDestroyed = false;
+Game.addShake = function (n) { Game.shake = Math.max(Game.shake, n); };
+Game.newRun = function (mode, idx, diff) {
+    Game.Card.reset(); Game.Shop.resetBought(); Game.Economy.resetRun(); Game.Run.reset();
+    Game.Level.start(idx, diff, mode);
+};
+Game.startBattle = function () {
+    Game.Map.generate();
+    Game.Bullet.clearAll(); Game.Item.clearAll(); Game.Particle.clearAll();
+    Game.Enemy.reset(); Game.Boss.boss = null; Game.Boss.active = false;
+    Game.baseDestroyed = false; Game.shake = 0;
+    Game.Run.reset(); Game.Economy.resetRun();
+    Game.Weapon.reset(); Game.Player.reset(); Game.Weapon.refillAll();
+    Game.Wave.start(); Game.Run.time = 0;
+    Game.UI.flash = 0.5; Game.UI.banner = { text: '', color: '#fff', timer: 0 };
+    Game.State.setState('PLAYING');
+};
+Game.onLevelComplete = function () {
+    var d = Game.Save.getData(), idx = Game.Level.index;
+    if (idx + 2 > d.progress) d.progress = idx + 2;
+    var p = Game.Player, stars = p.hp >= p.maxHp ? 3 : (p.hp * 2 >= p.maxHp ? 2 : 1);
+    if (!d.best) d.best = {};
+    if (!d.best[idx] || stars > d.best[idx]) d.best[idx] = stars;
+    Game.Save.save();
+    if (Game.Player.hp === Game.Player.maxHp) { d.stats.noHitClears++; Game.Save.save(); Game.Achievements.check('noHitClear'); }
+    Game.Achievements.check('levelClear'); Game.Achievements.check('bossAll');
+    Game.State.setState('LEVEL_COMPLETE');
+};
+
+Game.init = function () {
+    Game.canvas = document.getElementById('gameCanvas');
+    Game.ctx = Game.canvas.getContext('2d');
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    var W = Game.Config.canvas.width, H = Game.Config.canvas.height;
+    Game.canvas.width = Math.round(W * dpr);
+    Game.canvas.height = Math.round(H * dpr);
+    Game.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    Game.Save.load();
+    var s = Game.Save.getData().settings; Game.Config.audio.master = s.volume;
+    Game.Input.init(); Game.Audio.init();
+    Game.State.setState('BOOT');
+};
+Game._last = 0;
+Game.loop = function (now) {
+    var dt = Math.min((now - Game._last) / 1000, 0.05); Game._last = now; if (isNaN(dt)) dt = 0.016;
+    Game.time += dt;
+    Game.State.update(dt);
+    Game.State.render(Game.ctx);
+    Game.Input.endFrame();
+    requestAnimationFrame(Game.loop);
+};
+Game.init();
+(function () {
+    var started = false;
+    function start() { if (started) return; started = true; requestAnimationFrame(Game.loop); }
+    if (document.fonts && document.fonts.load) {
+        Promise.all([
+            document.fonts.load('900 46px "Orbitron"'),
+            document.fonts.load('700 16px "Rajdhani"')
+        ]).then(start, start);
+        setTimeout(start, 900);
+    } else { start(); }
+})();
+</script>
+</body>
+</html>
